@@ -1,193 +1,220 @@
-# حساب‌یار — نسخه ۲.۰ بتا
+**HesabYar — Version 2.0 Beta**
 
-نرم‌افزار حسابداری مغازه ابزارفروشی — وب‌اپی که روی گوشی و کامپیوتر کار می‌کند، داده را روی Cloudflare D1 نگه می‌دارد، بی‌اینترنت هم می‌نویسد و یک دستیار هوشمند دارد که می‌تواند فاکتور بزند، کالا ثبت کند و گزارش بدهد.
+Hardware Store Accounting Software — A cross-platform web app (mobile and desktop) powered by Cloudflare D1. Features offline-first data entry, automated syncing, and an AI assistant capable of issuing invoices, logging inventory, and generating reports.
 
-- تقویم **شمسی**، اعداد فارسی، واحد پول **تومان**، چیدمان راست‌به‌چپ
-- **داده روی سرور** (D1)؛ حافظه مرورگر فقط کش آفلاین است
-- **کار آفلاین + سینک خودکار**؛ با قطع اینترنت ثبت‌ها در صف می‌مانند
-- نصب روی گوشی به شکل **PWA**، حالت تیره، بهینه‌سازی کامل موبایل
+* Persian (Solar Hijri) calendar, Persian numerals, Toman currency, and RTL layout
+* Server-side database (D1); browser storage acts solely as an offline cache
+* Offline-ready with auto-sync; pending entries queue automatically whenever the network drops
+* Installable as a mobile PWA, dark mode support, fully mobile-optimized
 
-## تازه‌های ۲.۰ بتا — طراحی تازه
+---
 
-- طراحی کاملاً واکنش‌گرا با رویکرد Mobile-First: پایهٔ استایل‌ها موبایل است و با min-width بزرگ می‌شود (۶۴۰ / ۷۶۸ / ۱۰۲۴ / ۱۱۸۰ / ۱۶۰۰).
-- فونت وزیرمتن (۴۰۰ تا ۹۰۰) با عناوین ضخیم و اندازهٔ سیال (clamp).
-- پالت تازه: آبی برند + خاکستری‌های سرد و لایهٔ طلایی، سایه‌های ملایم و گوشه‌های گردتر.
-- مجموعهٔ آیکون خطی اختصاصی حسابداری (رسید، دفتر حساب، چک، کیف پول، سکه، ماشین‌حساب، درصد، بانک).
-- کارت‌ها با گوشهٔ ۲۴ پیکسلی و سایهٔ نرم؛ دکمه‌های CTA گرادیانی و کاملاً مشخص.
-- نوار پایین شیشه‌ای در موبایل، ریل آیکونی در تبلت و منوی کامل در دسکتاپ.
-- جدول‌ها در موبایل کارتی و در صفحهٔ بزرگ جدول واقعی با سرستون چسبان.
-- کشوی فرم در موبایل به شکل Bottom Sheet با دستگیره و دکمهٔ ذخیرهٔ چسبان.
-- فروشگاه اینترنتی هم با همین زبان طراحی بازنویسی شد و حالت تاریک خودکار دارد.
+**What's New in 2.0 Beta — Design Refresh**
 
-## تازه‌های ۱.۹ بتا
+* Fully responsive mobile-first architecture: Base styles scale using fluid breakpoints (640 / 768 / 1024 / 1180 / 1600).
+* Vazirmatn font family (weights 400 to 900) featuring bold titles and fluid sizing via CSS `clamp()`.
+* Modern palette: Brand blue accented with cool grays and gold highlights, subtle shadows, and rounded contours.
+* Custom accounting line-icon suite (receipts, ledgers, checks, wallets, coins, calculators, percentages, banks).
+* 24px rounded cards with diffused elevation; high-contrast gradient CTA buttons.
+* Frosted glass bottom navigation on mobile, vertical icon rail on tablets, and expanded sidebar on desktop.
+* Responsive tables: Fluid card views on mobile; sticky-header tables on wide screens.
+* Mobile bottom sheets with grab handles and sticky save actions.
+* Redesigned online storefront matching the new visual language with automated dark mode.
 
-- هر فروش و خرید خودکار در تب «درآمد و هزینه» ثبت می‌شود؛ فروش نسیه با برچسب «نسیه» و بدون اثر روی صندوق.
-- تسویه و پرداخت با هر مشتری یا تأمین‌کننده از بخش طرف حساب‌ها (تخصیص خودکار به قدیمی‌ترین فاکتورهای باز و ثبت علی‌الحساب).
-- پروندهٔ کامل هر طرف حساب با کلیک روی نامش: فاکتورها، پرداخت‌ها، تراکنش‌ها و چک‌ها.
-- در فاکتور اعتباری می‌توان طرف حساب را از لیست انتخاب کرد.
-- هنگام حذف یا ویرایش فاکتور، برگشت موجودی کالاها پرسیده می‌شود.
-- فاکتور مرجوعی را می‌توان به فاکتور یا سفارش سایتِ مبنا وصل کرد (ردیف‌ها خودکار پر می‌شود).
-- فروش سریع چندردیفی با پیش‌نویس ماندگار و همهٔ روش‌های پرداخت (نقد، کارتخوان، انتقال، چک، اعتباری).
-- داشبورد: کارت «فروش امروز» و نمودار روزانهٔ درآمد/هزینهٔ ماه جاری به جای شش ماه گذشته.
+---
 
-## تازه‌های ۱.۸.۲ بتا
+**What's New in 1.9 Beta**
 
-- دکمهٔ «ثبت نهایی سفارش» در موبایل درست شد: کشوی سبد به «برگهٔ پایین» تبدیل شد و دکمه همیشه در دسترس است.
-- فیلدها ۱۶ پیکسل شدند تا آیفون هنگام تایپ زوم نکند.
-- فرم تماس دیگر با خطا یا تغییر تعداد پاک نمی‌شود؛ با کلید Enter هم سفارش ثبت می‌شود.
-- سفارش بیشتر از موجودی ممکن نیست و کالای ناموجود به سبد اضافه نمی‌شود.
-- سبد ذخیره‌شده با موجودی روز هماهنگ می‌شود و کالای حذف‌شده کنار می‌رود.
-- دکمهٔ «دیدن صفحهٔ فروشگاه» در برنامه درست شد (در اپ نصب‌شده هم کار می‌کند).
-- موجودی هرگز منفی نمی‌شود و فهرست ویترین با بازگشت به صفحه خودبه‌خود تازه می‌شود.
+* Automated transaction logging under "Income & Expenses"; credit sales labeled as "Credit" without affecting cash registers.
+* Direct settlement and supplier/customer payments from the Accounts module (automatic FIFO allocation to open invoices, plus on-account entries).
+* Comprehensive counterparty profile views: unified history of invoices, payments, transactions, and checks.
+* Counterparty selector integrated into credit invoice generation.
+* Safeguards when deleting or editing invoices: prompts to restore inventory counts.
+* Direct linkage between return invoices and base online orders or invoices (auto-populates line items).
+* Multi-line rapid sales terminal with persistent draft states across all tender types (cash, POS terminal, transfer, check, store credit).
+* Refreshed dashboard: Real-time "Today's Sales" card and daily income/expense trends for the active month.
 
-## تازه‌های ۱.۸.۱ بتا
+---
 
-- **کسر فوری موجودی با هر سفارش سایت**: به‌محض ثبت سفارش، موجودی کالا در سرور کم می‌شود و لیست کالاهای برنامه و ویترین تازه می‌شود (قابل خاموش کردن در تنظیمات).
-- **اعلان لحظه‌ای**: تا برنامه باز است، با رسیدن سفارش تازه پیام نشان داده می‌شود و نشانگر منو بالا می‌رود.
-- **دکمهٔ به‌روزرسانی** و همگام‌سازی خودکار هنگام باز کردن صفحهٔ سفارش‌های سایت.
-- تبدیل سفارش به فاکتور دیگر موجودی را دوباره کم نمی‌کند.
-- پاسخ `\/api\/shop\/catalog` دیگر کش نمی‌شود؛ مشتری همیشه قیمت و موجودی روز را می‌بیند.
+**What's New in 1.8.2 Beta**
 
-## تازه‌های ۱.۸ بتا
+* Resolved mobile "Checkout" issues: cart drawer converted into an accessible bottom sheet with fixed action targets.
+* Form inputs set to 16px to prevent iOS Safari auto-zooming.
+* Retained contact form state across validation errors and quantity changes; added Enter-key submission.
+* Strict inventory guards: prevents over-ordering and blocks out-of-stock items from cart addition.
+* Automated cart reconciliation against active warehouse stock, clearing dropped items.
+* Integrated "View Storefront" deep link within the installed PWA.
+* Hard limits against negative stock; auto-refreshing catalog listings upon page return.
 
-- **ویترین عمومی فروشگاه** در آدرس `/shop.html`؛ لیست متنی کالاها با قیمت و وضعیت موجودی، مستقیم از انبار حساب‌یار (بدون نیاز به رمز).
-- **سبد سفارش و فرم تماس**: مشتری کالا را انتخاب می‌کند، تعداد می‌دهد و نام و شمارهٔ تماس ثبت می‌کند؛ سبد در مرورگر ذخیره می‌ماند.
-- **درگاه پرداخت نمایشی**: گزینهٔ «پرداخت اینترنتی» در صفحه دیده می‌شود اما غیرفعال است (به‌زودی).
-- **صفحهٔ سفارش‌های سایت** در منوی «فروش و انبار» با نشانگر سفارش جدید، دکمهٔ تماس، تغییر وضعیت و **تبدیل به فاکتور فروش** با یک کلیک (کسر خودکار موجودی + ساخت طرف حساب).
-- دو مسیر تازهٔ API: `GET /api/shop/catalog` و `POST /api/shop/order` (عمومی، با اعتبارسنجی و قیمت‌خوانی سمت سرور).
+---
 
-## تازه‌های ۱.۷.۲ بتا
+**What's New in 1.8.1 Beta**
 
-- **تب کالاهای تمام‌شده و رو به اتمام** در صفحهٔ کالاها (همه / رو به اتمام / تمام شده).
-- **فروش سریع** بدون صدور فاکتور کامل؛ از داشبورد، صفحهٔ کالاها و دکمهٔ هر ردیف کالا.
-- **حذف منوی «ورود گروهی»** از نوار کناری؛ فقط دکمهٔ داخل صفحهٔ کالاها.
-- **همگام‌سازی زنده** بین دو دستگاه: هر ۷ ثانیه (پس‌زمینه ۳۰ ثانیه) + هنگام برگشت به صفحه، بدون نیاز به خروج یا رفرش.
-- **رفع باگ کسر موجودی**: با فاکتور فروش، موجودی کالا حتی با تطبیق نام کم می‌شود.
-- **بخش پرداخت هوشمند فاکتور**: نقد ← صندوق، کارتخوان ← انتخاب دستگاه، کارت به کارت/انتقال ← حساب و شماره پیگیری، چک ← ثبت خودکار در دفتر چک‌ها، اعتباری ← ثبت خریدار (نام و تلفن) در طرف حساب‌ها.
-- **بدهکار/بستانکار** در صفحهٔ طرف حساب‌ها به‌همراه جمع کل طلب و بدهی.
+* Real-time stock reservation: incoming web orders deduct D1 stock immediately, synchronizing app and catalog views (toggleable in settings).
+* Live order notifications: push badges and status indicators trigger when new orders arrive.
+* Auto-sync and manual refresh triggers inside the Web Orders dashboard.
+* Resolved double-deduction bug when converting pending orders to final sales invoices.
+* Disabled `/api/shop/catalog` edge caching to guarantee real-time customer pricing and availability.
 
-## تازه‌های ۱.۷.۲ بتا
+---
 
-- **دستیار هوشمند** با ۱۳ ابزار خواندن و ۱۵ ابزار ثبت؛ هر تغییر داده قبل از اجرا کارت تأیید نشان می‌دهد
-- پشتیبانی از سرویس‌های **سازگار با OpenAI** (Mistral، 9Router، OpenRouter، AvalAI، GapGPT، لیارا) و همچنین Gemini
-- **تلاش مجدد خودکار** وقتی سرور مدل شلوغ است (خطاهای ۴۲۹ و 5xx)
-- **بهینه‌سازی موبایل**: بدون زوم خودکار روی فیلدها، نوار بالای چسبان، دکمه‌های ذخیره چسبیده به پایین کشو، اهداف لمسی ۴۴ پیکسلی، بدون اسکرول افقی
+**What's New in 1.8 Beta**
 
-## امکانات
+* Public storefront catalog available at `/shop.html`: clean text-based inventory, live prices, and stock indicators served directly from HesabYar storage without auth.
+* Interactive cart and contact collection with local browser persistence.
+* Placeholder payment gateway option (online payment labeled as coming soon).
+* "Web Orders" portal under Inventory & Sales: view order alerts, trigger phone calls, update fulfillment status, and execute 1-click invoice conversions (auto-deducts stock and creates customer records).
+* Dual public API endpoints: `GET /api/shop/catalog` and `POST /api/shop/order` with server-side rate limits and validation.
 
-| بخش | کاربرد |
-|---|---|
-| داشبورد | فروش و سود ماه، موجودی نقد، طلب و بدهی، کمبود موجودی، چک‌های نزدیک |
-| دستیار هوشمند | پرس‌وجو و ثبت با زبان فارسی، همراه تأیید قبل از هر تغییر |
-| فاکتورها | فروش، خرید، مرجوعی؛ مالیات، تخفیف، پرداخت، چاپ |
-| کالاها | قیمت خرید/فروش، موجودی، حداقل موجودی، افزایش درصدی قیمت |
-| ورود گروهی | افزودن دسته‌جمعی کالا با چسباندن از اکسل |
-| مالی | درآمد، هزینه، انتقال، حساب‌ها، طرف‌حساب‌ها، چک‌ها، بودجه ماهانه |
-| اسناد و مالیات | ثبت اسناد، مبلغ و مالیات هر سند |
-| گزارش‌ها | مقایسه ماه‌ها، پرفروش‌ها، سودآورها، پشتیبان کامل |
+---
 
-## ساختار پروژه
+**What's New in 1.7.2 Beta**
 
-```
-├─ public/                    ← فایل‌های ساکن
-│  ├─ index.html              ← پوسته برنامه + صفحه ورود
-│  ├─ manifest.webmanifest    ← نصب روی گوشی (PWA)
-│  ├─ sw.js                   ← کش پوسته برای کار آفلاین
-│  ├─ assets/app.css          ← سیستم طراحی، ریسپانسیو، موبایل، چاپ
+* Inventory filtering tabs: All, Low Stock, and Out of Stock.
+* Rapid checkout tool from dashboard and inline stock rows without full invoice overhead.
+* Streamlined navigation: "Batch Import" moved from sidebar into dedicated stock view action.
+* Multi-device synchronization: 7-second active polling (30 seconds background) plus on-focus refresh.
+* Inventory deduction patch: exact and name-matched sales deductions.
+* Smart payment breakdown: Cash to Register, POS to Terminal IDs, Wire/Card Transfer to Accounts with reference codes, Checks to Ledger, Credit to Accounts Receivable.
+* Account balances: automated AR/AP calculation per party and global net balance displays.
+
+---
+
+**Core Platform Highlights**
+
+* Smart assistant running 13 read tools and 15 transactional tools with confirmation dialogues prior to state mutation.
+* LLM provider compatibility: OpenAI API format (Mistral, 9Router, OpenRouter, AvalAI, GapGPT, Liara) and Google Gemini.
+* Built-in backoff/retry orchestration for rate limits (HTTP 429) and upstream gateway faults (5xx).
+* Mobile optimization: 44px touch targets, sticky headers, zero horizontal page overflow.
+
+---
+
+**System Features**
+
+| Module | Core Functionality |
+| --- | --- |
+| **Dashboard** | Monthly turnover and profit, cash liquidity, AR/AP balances, low-stock warnings, approaching check maturities. |
+| **Smart Assistant** | Natural language queries and ledger writes in Persian; requires explicit user authorization before execution. |
+| **Invoicing** | Sales, purchases, returns, tax calculations, tiered discounts, multi-tender transactions, print formats. |
+| **Inventory** | Cost/retail tracking, units on hand, reorder points, percentage markups. |
+| **Batch Import** | Copy-paste mass entry directly from spreadsheet software (Excel/Sheets). |
+| **Financials** | Revenues, expenditures, inter-account transfers, ledgers, checks, monthly budget allocations. |
+| **Documents & Tax** | Audit trail entries, associated transaction values, and value-added tax figures. |
+| **Analytics** | Period-over-period financial comparisons, velocity rankings, margin reports, JSON data dumps. |
+
+---
+
+**Project Structure**
+
+```text
+├─ public/                    ← Static client assets
+│  ├─ index.html              ← Shell and auth landing
+│  ├─ manifest.webmanifest    ← PWA manifest configuration
+│  ├─ sw.js                   ← Service worker offline asset cache
+│  ├─ assets/app.css          ← Core design tokens, layout, print styles
 │  └─ js/
-│     ├─ core.js             ← تقویم شمسی، قالب اعداد، منطق حسابداری
-│     ├─ data.js             ← کلاینت API، مخزن داده، صف آفلاین، موتور سینک
-│     ├─ ui.js               ← کارت، جدول، کشو، دیالوگ، اعلان
-│     ├─ agent.js            ← ابزارهای دستیار و حلقه گفت‌وگو
-│     ├─ views-chat.js       ← صفحه دستیار هوشمند
-│     ├─ views-sales.js      ← داشبورد، فاکتورها، کالاها، ورود گروهی
-│     ├─ views-finance.js    ← مالی، چک، بودجه، اسناد، گزارش، تنطیمات
-│     └─ app.js              ← ورود، مسیریابی، منو، جست‌وجو، تم
+│     ├─ core.js             ← Jalali date utils, number formatting, ledger logic
+│     ├─ data.js             ← API fetch wrapper, offline queue, sync loop
+│     ├─ ui.js               ← Modals, sheets, notifications, UI components
+│     ├─ agent.js            ← Tool definitions and conversational agent state
+│     ├─ views-chat.js       ← AI assistant interface
+│     ├─ views-sales.js      ← Dashboard, invoice builders, catalog views
+│     ├─ views-finance.js    ← Banking, accounts, checkbooks, reports
+│     └─ app.js              ← Router, lifecycle events, search, theme toggles
 ├─ src/
-│  ├─ worker.js               ← نقطه ورود Worker
-│  ├─ api.js                 ← ورود، سینک، خروجی، ریست
-│  └─ chat.js                ← پروکسی مدل هوش مصنوعی (کلید فقط روی سرور)
-├─ functions/api/[[route]].js  ← سازگاری با Cloudflare Pages
-├─ schema.sql                 ← ساختار دیتابیس D1
-└─ wrangler.toml
+│  ├─ worker.js               ← Cloudflare Worker entry point
+│  ├─ api.js                 ← Authentication, batch sync, backup exports
+│  └─ chat.js                ← LLM gateway proxy (isolates API secrets)
+├─ functions/api/[[route]].js  ← Cloudflare Pages fallback proxy
+├─ schema.sql                 ← Relational SQLite schema for Cloudflare D1
+└─ wrangler.toml              ← Deployment configuration
+
 ```
 
-## راه‌اندازی
+---
 
-### ۱) ساخت دیتابیس
+**Setup & Deployment**
+
+**1) Database Provisioning**
 
 ```bash
 npm i -g wrangler
 wrangler login
 npx wrangler d1 create hesabyar
+
 ```
 
-خروجی یک `database_id` می‌دهد؛ دقیقاً همین مقدار را در `wrangler.toml` در کلید `database_id` بگذارید.
+Copy the generated `database_id` value and insert it into `wrangler.toml` under the `database_id` key.
 
-> اگر خطای `D1 binding 'DB' references database ... [code: 10181]` گرفتید، معنیش این است که این شناسه در حساب شما وجود ندارد.
+> Note: Error `D1 binding 'DB' references database ... [code: 10181]` indicates the ID does not match an accessible D1 database under your account.
 
-### ۲) ساخت جدول‌ها
+**2) Schema Execution**
 
 ```bash
 npx wrangler d1 execute hesabyar --remote --file=./schema.sql
+
 ```
 
-### ۳) تنطیم متغیرها
+**3) Environment Variables**
 
-در داشبورد Cloudflare → Workers & Pages → `hesabyar` → Settings → Variables and Secrets:
+Configure via Cloudflare Dashboard → Workers & Pages → hesabyar → Settings → Variables and Secrets:
 
-| نام | نوع | توضیح |
-|---|---|---|
-| `APP_PASSWORD` | Secret | رمز ورود به برنامه |
-| `AUTH_SECRET` | Secret | رشته تصادفی بلند برای امضای نشست |
-| `AI_API_KEY` | Secret | کلید سرویس هوش مصنوعی (مثلاً Mistral) |
-| `AI_MODEL` | Text | مثلاً `mistral-medium-3-5` یا `mistral-large-2512` |
-| `AI_BASE_URL` | Text | اختیاری؛ پیش‌فرض `https://api.mistral.ai/v1` |
+| Variable | Type | Description |
+| --- | --- | --- |
+| `APP_PASSWORD` | Secret | Access key for app authentication. |
+| `AUTH_SECRET` | Secret | High-entropy string used for session signing. |
+| `AI_API_KEY` | Secret | Upstream API key (e.g., Mistral, OpenRouter). |
+| `AI_MODEL` | Text | Model slug (e.g., `mistral-medium-3-5`, `mistral-large-2512`). |
+| `AI_BASE_URL` | Text | Optional endpoint URL; defaults to `[https://api.mistral.ai/v1](https://api.mistral.ai/v1)`. |
 
-برای استفاده از Gemini به جای این‌ها فقط `GEMINI_API_KEY` (و اختیاری `GEMINI_MODEL`، پیش‌فرض `gemini-3.5-flash`) را بگذارید.
+To run Google Gemini, provide `GEMINI_API_KEY` (and optionally `GEMINI_MODEL`, defaulting to `gemini-3.5-flash`).
 
-### ۴) دیپلوی
+**4) Deploy**
 
 ```bash
 npx wrangler deploy
+
 ```
 
-یا مخزن گیت‌هاب را به Workers Builds وصل کنید تا هر push خودکار دیپلوی شود.
+*Tip: Connect your GitHub repository to Cloudflare Workers Builds for automated CI/CD deployments on git push.*
 
-## دستیار هوشمند
+---
 
-نمونه درخواست‌ها:
+**AI Assistant Architecture**
 
-- «۱۰ عدد پیچ خودکار ۴۰ فروختم به رضایی، فاکتور بزن»
-- «قیمت فروش دسته پیچ و مهره را ۱۰ درصد زیاد کن»
-- «این ماه چقدر سود کردم؟»
-- «چک‌های دو هفته آینده»
+Prompt examples:
 
-قاعده‌ها:
+* "Sold 10 units of 40mm sheet metal screws to Rezaei; issue an invoice."
+* "Increase the retail price of nuts and bolts by 10%."
+* "What is my net profit for this month?"
+* "List all checks maturing in the next two weeks."
 
-- محاسبات از خود برنامه می‌آید، نه از مدل؛ پس عدد اشتباه ساخته نمی‌شود.
-- هر عملیاتی که داده را تغییر می‌دهد اول پیش‌نمایش می‌شود و با تأیید شما اجرا می‌شود.
-- کلید API هرگز به مرورگر نمی‌رود؛ همه درخواست‌ها از مسیر `POST /api/chat` روی Worker می‌گذرند.
-- دستیار به اینترنت نیاز دارد؛ بقیه برنامه آفلاین هم کار می‌کند.
+System guardrails:
 
-## API
+* Computation is derived using strict application business logic rather than raw LLM generation to prevent hallucinations.
+* Destructive or state-altering tool calls surface a diff preview modal requiring manual user clearance.
+* Upstream API keys remain isolated server-side; interactions route through the `POST /api/chat` Worker boundary.
+* The assistant requires an active internet connection; standard accounting modules remain fully operational offline.
 
-| مسیر | کاربرد |
-|---|---|
-| `POST /api/auth/login` | ورود با رمز مشترک و دریافت توکن (۳۰ روز) |
-| `GET /api/auth/session` | بررسی اعتبار نشست |
-| `GET /api/state?since=` | دریافت تغییرات از یک زمان به بعد |
-| `POST /api/sync` | ارسال دسته‌ای ثبت‌ها |
-| `POST /api/chat` | گفت‌وگو با مدل (نیازمند ورود) |
-| `GET /api/export` | پشتیبان کامل JSON |
-| `POST /api/reset` | پاک کردن همه داده‌ها با `{"confirm":"DELETE"}` |
+---
 
-## پشتیبان‌گیری
+**API Reference**
 
-تنطیمات → «دانلود پشتیبان کامل» یک فایل JSON از همه داده‌ها می‌گیرد. پیشنهاد: روزی یک بار قبل از بستن مغازه.
+| Endpoint | Method | Description |
+| --- | --- | --- |
+| `/api/auth/login` | POST | Authenticate via shared secret and issue a 30-day session token. |
+| `/api/auth/session` | GET | Validate active session health. |
+| `/api/state?since=` | GET | Incremental change-data-capture feed based on timestamp. |
+| `/api/sync` | POST | Ingest batched offline write operations. |
+| `/api/chat` | POST | Secure proxy to downstream LLM backends (authenticated). |
+| `/api/export` | GET | Generate a raw JSON dump of the entire tenant database. |
+| `/api/reset` | POST | Database wipe endpoint; requires payload `{"confirm":"DELETE"}`. |
 
-## محدودیت‌های نسخه بتا
+---
 
-- دستیار در هر پیام حداکثر ۶ گام ابزار اجرا می‌کند و تاریخچه گفت‌وگو تا ۴۰ پیام نگه داشته می‌شود.
-- یک رمز مشترک برای کل مغازه است؛ کاربر و سطح دسترسی جداگانه وجود ندارد.
-- در هر سینک حداکثر ۵۰۰ عملیات فرستاده می‌شود (کلاینت دسته‌های ۲۰۰ تایی می‌فرستد).
+**Backups & Beta Limitations**
+
+* Backups: Generate a complete JSON archive anytime via Settings → "Download Full Backup". Recommended at the end of each business day.
+* Assistant tool calls are constrained to a maximum of 6 recursive executions per turn; message retention caps at the last 40 entries.
+* Authentication uses a shared store credential model; role-based access control (RBAC) and individual user profiles are not supported.
+* Synchronization payloads are throttled to 500 records per operation (the client automatically buffers and uploads in batches of 200).
