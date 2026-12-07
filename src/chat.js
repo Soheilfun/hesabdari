@@ -12,8 +12,8 @@
  * کلید API فقط روی Worker می‌ماند و هرگز به مرورگر نمی‌رود.
  */
 
-const DEFAULT_OPENAI_BASE = 'https://api.mistral.ai/v1';
-const DEFAULT_OPENAI_MODEL = 'mistral-medium-3-5';
+const DEFAULT_OPENAI_BASE = 'https://freemodel.in/v1';
+const DEFAULT_OPENAI_MODEL = 'deepseek-v4.1-flash-1017';
 const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash';
 const GEMINI_BASE = 'https://generativelanguage.googleapis.com/v1beta/models/';
 
