@@ -1025,7 +1025,7 @@ export const products = {
   subtitle: () => 'لیست کامل محصولات مغازه با قیمت خرید، فروش و موجودی',
   actions: () => `
     <button class="btn btn-primary" data-quick>فروش سریع</button>
-    <button class="btn" data-go="bulk">ورود گروهی</button>
+    <button class="btn" data-go="bulk">ورود گروهی (اکسل)</button>
     <button class="btn" data-bump>افزایش گروهی قیمت</button>
     <button class="btn btn-primary" data-new>کالای جدید</button>`,
 
@@ -1125,8 +1125,10 @@ const readBulkCols = () => {
   try {
     const saved = JSON.parse(localStorage.getItem(BULK_COLS_KEY) || 'null');
     if (Array.isArray(saved) && saved.length) {
-      const valid = BULK_FIELDS.map((f) => f.key).filter((k) => k === 'name' || saved.includes(k));
-      return valid.length ? valid : [...DEFAULT_BULK_COLS];
+      const allowed = new Set(BULK_FIELDS.map((f) => f.key));
+      const ordered = saved.filter((k, i) => allowed.has(k) && saved.indexOf(k) === i);
+      if (!ordered.includes('name')) ordered.unshift('name');
+      return ordered.length ? ordered : [...DEFAULT_BULK_COLS];
     }
   } catch { /* بی‌اهمیت */ }
   return [...DEFAULT_BULK_COLS];
@@ -1246,18 +1248,22 @@ export function parseBulk(raw) {
   return rowsToBulkItems(parseRawTable(raw));
 }
 
-/* وضعیت ماندگار صفحهٔ ورود گروهی در حافظه تا با تغییر ستون‌ها اطلاعات پاک نشود */
+const INITIAL_SHEET_ROWS = 15;
+const emptyBulkRow = () => ({ name: '', sell: '', buy: '', stock: '', min: '', unit: UNITS[0], loc: '' });
+const makeEmptyRows = (n = INITIAL_SHEET_ROWS) => Array.from({ length: n }, () => emptyBulkRow());
+const colLetter = (i) => String.fromCharCode(65 + (i % 26));
+
+/* وضعیت ماندگار شیت اکسل داخل سایت (با تغییر ستون‌ها داده‌های تایپ‌شده حفظ می‌شوند) */
 const bulkState = {
   cols: readBulkCols(),
   spaceMode: readSpaceMode(),
-  listRows: [{ name: '', sell: '', buy: '', stock: '', min: '', unit: UNITS[0], loc: '' }],
-  rawRows: [],
-  hasHeader: true,
-  colMap: { name: 0, sell: 1, buy: 2, stock: 3 },
-  sourceLabel: '',
+  rows: makeEmptyRows(INITIAL_SHEET_ROWS),
+  pendingFile: null, // { label, rawRows, hasHeader, colMap } هنگام باز کردن فایل اکسل با امکان تنظیم ستون‌ها
 };
 
-const emptyBulkRow = () => ({ name: '', sell: '', buy: '', stock: '', min: '', unit: UNITS[0], loc: '' });
+const activeBulkFields = () => bulkState.cols
+  .map((k) => BULK_FIELDS.find((f) => f.key === k))
+  .filter(Boolean);
 
 function commitBulkItems(ctx, items, { merge = true } = {}) {
   if (!items.length) {
@@ -1307,522 +1313,604 @@ function commitBulkItems(ctx, items, { merge = true } = {}) {
   return { added, updated };
 }
 
-function bulkListRowHtml(row, idx, activeFields) {
-  const cells = activeFields.map((f) => {
+function sheetRowHtml(row, rowIdx, fields, margin) {
+  const autoBuyHint = !row.buy && num(row.sell) > 0
+    ? `خودکار: ${money(buyFromSell(row.sell, margin))}`
+    : '';
+  const hasData = Boolean(String(row.name || '').trim());
+
+  const tds = fields.map((f, colIdx) => {
     const val = row[f.key] ?? '';
     if (f.isUnit) {
-      return `<div class="bulk-cell" data-col-key="${f.key}">
-        <span class="bulk-mlbl">${esc(f.label)}</span>
-        <select data-field="${f.key}" data-row-idx="${idx}">${UNITS.map((u) => `<option value="${esc(u)}"${u === (val || UNITS[0]) ? ' selected' : ''}>${esc(u)}</option>`).join('')}</select>
-      </div>`;
+      return `<td class="xl-td" data-col="${colIdx}" data-key="${f.key}">
+        <select class="xl-input" data-r="${rowIdx}" data-c="${colIdx}" data-field="${f.key}" aria-label="${esc(f.label)} ردیف ${rowIdx + 1}">
+          ${UNITS.map((u) => `<option value="${esc(u)}"${u === (val || UNITS[0]) ? ' selected' : ''}>${esc(u)}</option>`).join('')}
+        </select>
+      </td>`;
     }
-    return `<div class="bulk-cell" data-col-key="${f.key}">
-      <span class="bulk-mlbl">${esc(f.label)}</span>
-      <input data-field="${f.key}" data-row-idx="${idx}" class="${f.numeric ? 'nums' : ''}"${f.numeric ? ' inputmode="decimal"' : ''} value="${esc(val)}" placeholder="${esc(f.placeholder)}" autocomplete="off" />
-    </div>`;
+    const ph = f.key === 'buy' && autoBuyHint ? autoBuyHint : (rowIdx === 0 ? f.placeholder : '');
+    return `<td class="xl-td${f.numeric ? ' is-num' : ''}" data-col="${colIdx}" data-key="${f.key}">
+      <input class="xl-input${f.numeric ? ' nums' : ''}" data-r="${rowIdx}" data-c="${colIdx}" data-field="${f.key}"${f.numeric ? ' inputmode="decimal"' : ''} value="${esc(val)}" placeholder="${esc(ph)}" autocomplete="off" spellcheck="false" aria-label="${esc(f.label)} ردیف ${rowIdx + 1}" />
+    </td>`;
   }).join('');
 
-  return `<div class="bulk-row" data-list-row="${idx}">
-    <span class="bulk-idx nums">${faNum(idx + 1)}</span>
-    ${cells}
-    <button type="button" class="btn btn-sm btn-icon btn-ghost" data-rm-row="${idx}" title="حذف ردیف" aria-label="حذف ردیف">${icon('close', 16)}</button>
+  return `<tr class="xl-tr${hasData ? ' has-data' : ''}" data-row="${rowIdx}">
+    <th class="xl-rh nums" scope="row">
+      <span class="xl-rnum">${faNum(rowIdx + 1)}</span>
+      <button type="button" class="xl-rdel" data-del-row="${rowIdx}" title="حذف ردیف" aria-label="حذف ردیف">×</button>
+    </th>
+    ${tds}
+  </tr>`;
+}
+
+function sheetSummary(rows, cols) {
+  const valid = rows.filter((r) => String(r.name || '').trim());
+  const totalUnits = cols.includes('stock')
+    ? valid.reduce((a, r) => a + num(r.stock), 0)
+    : 0;
+  const totalValue = cols.includes('sell')
+    ? valid.reduce((a, r) => a + num(r.sell) * (cols.includes('stock') && cellNum(r.stock) !== undefined ? Math.max(0, num(r.stock)) : 1), 0)
+    : 0;
+  return { count: valid.length, totalUnits, totalValue };
+}
+
+function mappingBarHtml(pf) {
+  if (!pf || !pf.rawRows?.length) return '';
+  const colCount = Math.max(...pf.rawRows.slice(0, 10).map((r) => r.length), 1);
+  const headerRow = pf.rawRows[0] || [];
+  const colOptions = [
+    { v: '-1', t: '— نادیده بگیر —' },
+    ...Array.from({ length: colCount }, (_, i) => ({
+      v: String(i),
+      t: `ستون ${colLetter(i)}${pf.hasHeader && headerRow[i] ? ` (${headerRow[i]})` : ''}`,
+    })),
+  ];
+
+  return `<div class="xl-map-bar">
+    <div class="cluster" style="margin-bottom:var(--sp-2)">
+      <span class="small">فایل بارگذاری‌شده: <b>${esc(pf.label)}</b> (${faNum(pf.rawRows.length)} سطر) — در صورت نیاز ستون‌ها را تنظیم و اعمال کنید:</span>
+      <label class="check push" style="min-height:0;font-size:.82rem">
+        <input type="checkbox" id="xl-has-header"${pf.hasHeader ? ' checked' : ''} />
+        <span>سطر اول عنوان است</span>
+      </label>
+      <button type="button" class="btn btn-sm btn-primary" id="xl-apply-map">اعمال در جدول</button>
+      <button type="button" class="btn btn-sm btn-ghost" id="xl-close-map">بستن</button>
+    </div>
+    <div class="xl-map-grid">
+      ${BULK_FIELDS.map((f) => select(
+        `map_${f.key}`, f.label, colOptions,
+        pf.colMap[f.key] !== undefined ? String(pf.colMap[f.key]) : '-1',
+      )).join('')}
+    </div>
   </div>`;
 }
 
 export const bulk = {
-  title: 'ورود گروهی کالا',
-  subtitle: () => 'حالت لیست سریع با کیبورد و اسپیس یا وارد کردن مستقیم فایل اکسل (.xlsx)',
+  title: 'ورود گروهی کالا (صفحه اکسل)',
+  subtitle: () => 'جدول اکسل مستقیم روی سایت با ستون‌های دلخواه، حرکت با اسپیس و پشتیبانی از فایل .xlsx',
   actions: () => `
-    <button class="btn" data-sample-xlsx>${icon('download', 16)} نمونه اکسل (.xlsx)</button>
-    <button class="btn" data-sample-csv>نمونه CSV</button>`,
+    <input type="file" id="xl-file-input" class="is-hidden" accept=".xlsx,.csv,.txt,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv" />
+    <button type="button" class="btn" data-xl-open>${icon('upload', 16)} باز کردن فایل اکسل / CSV</button>
+    <button type="button" class="btn" data-xl-export>${icon('download', 16)} خروجی / نمونه اکسل (.xlsx)</button>`,
 
   render(ctx) {
-    const mode = ctx.params.mode === 'file' ? 'file' : 'list';
     const margin = num(ctx.state.settings.autoMargin);
-    const activeFields = BULK_FIELDS.filter((f) => bulkState.cols.includes(f.key));
-
-    const colPicker = `<div class="bulk-toolbar">
-      <div class="bulk-cols" role="group" aria-label="ستون‌های ورودی">
-        <span class="small muted">ستون‌های فعال:</span>
-        ${BULK_FIELDS.map((f) => `
-          <label class="bulk-col-toggle${bulkState.cols.includes(f.key) ? ' is-on' : ''}">
-            <input type="checkbox" data-toggle-col="${f.key}"${bulkState.cols.includes(f.key) ? ' checked' : ''}${f.required ? ' disabled' : ''} />
-            <span>${esc(f.label)}</span>
-          </label>`).join('')}
-      </div>
-    </div>`;
-
-    if (mode === 'list') {
-      const gridCols = `36px ${activeFields.map((f) => (f.key === 'name' ? 'minmax(170px, 2.2fr)' : 'minmax(95px, 1fr)')).join(' ')} 42px`;
-      const validCount = bulkState.listRows.filter((r) => String(r.name || '').trim()).length;
-
-      return `
-        ${tabs([
-          { key: 'list', label: 'حالت لیست سریع (اسپیس)' },
-          { key: 'file', label: 'فایل اکسل (.xlsx) و CSV' },
-        ], mode, 'data-mode')}
-        ${banner(
-          bulkState.spaceMode === 'always'
-            ? 'حالت <b>یک اسپیس در همه خانه‌ها</b> فعال است: با زدن Space یا Enter بلافاصله به خانهٔ بعدی می‌روید و در پایان هر ردیف خودکار سطر تازه ساخته می‌شود.'
-            : `در خانه‌های عددی با <b>یک اسپیس</b> و در «نام کالا» با <b>دوبار اسپیس (یا Enter / Tab)</b> به خانهٔ بعدی بروید؛ در آخر ردیف، سطر بعدی خودکار ساخته می‌شود. اگر قیمت خرید را خالی بگذارید، ${faNum(margin)}٪ کمتر از فروش حساب می‌شود.`,
-          'blue', icon('info', 20),
-        )}
-        <div style="margin-top:var(--sp-4)">
-          ${card({
-            title: 'لیست ثبت سریع کالاها',
-            actions: `
-              <label class="check" style="min-height:0;font-size:.82rem">
-                <input type="checkbox" id="bulk-space-all"${bulkState.spaceMode === 'always' ? ' checked' : ''} />
-                <span>یک اسپیس در همه فیلدها</span>
-              </label>
-              <button type="button" class="btn btn-sm" id="bulk-add-row">${icon('plus', 15)} ردیف جدید</button>`,
-            body: `
-              ${colPicker}
-              <div class="bulk-grid" style="--bulk-cols:${gridCols}">
-                <div class="bulk-head">
-                  <span>#</span>
-                  ${activeFields.map((f) => `<span>${esc(f.label)}</span>`).join('')}
-                  <span></span>
-                </div>
-                <div id="bulk-list-rows">
-                  ${bulkState.listRows.map((r, i) => bulkListRowHtml(r, i, activeFields)).join('')}
-                </div>
-              </div>
-              <div class="cluster" style="margin-top:var(--sp-4)">
-                <label class="check" style="min-height:0"><input type="checkbox" id="bulk-merge" checked /> <span>اگر کالایی با همین نام هست، به‌روز شود</span></label>
-                <div class="push cluster">
-                  <button type="button" class="btn" id="bulk-clear-list">پاک کردن لیست</button>
-                  <button type="button" class="btn btn-primary" id="bulk-save-list">ثبت <span id="bulk-valid-count">${faNum(validCount)}</span> کالا</button>
-                </div>
-              </div>`,
-          })}
-        </div>`;
-    }
+    const fields = activeBulkFields();
+    const summary = sheetSummary(bulkState.rows, bulkState.cols);
 
     return `
-      ${tabs([
-        { key: 'list', label: 'حالت لیست سریع (اسپیس)' },
-        { key: 'file', label: 'فایل اکسل (.xlsx) و CSV' },
-      ], mode, 'data-mode')}
-      ${banner(`فایل اکسل منظم (<b>.xlsx</b>) یا CSV را مستقیم بارگذاری کنید یا جدول را از اکسل کپی و پیست کنید. ستون‌ها خودکار تشخیص داده می‌شوند و می‌توانید آن‌ها را تنظیم کنید. قیمت خرید خالی = ${faNum(margin)}٪ کمتر از فروش.`, 'blue', icon('download', 20))}
-      <div class="grid cols-sidebar" style="margin-top:var(--sp-4)">
-        ${card({
-          title: '۱) فایل اکسل یا متن جدول',
-          body: `
-            <div class="field">
-              <label class="lbl" for="bulk-file">انتخاب فایل اکسل (.xlsx) یا CSV</label>
-              <input type="file" id="bulk-file" accept=".xlsx,.csv,.txt,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv" />
-              <span class="hint">فایل نمونهٔ اکسل را از دکمهٔ بالا بگیرید تا ستون‌ها کاملاً منظم باشند.</span>
+      <div class="xl-shell">
+        <div class="xl-ribbon">
+          <div class="xl-ribbon-row">
+            <div class="bulk-cols" role="group" aria-label="ستون‌های قابل تعیین جدول اکسل">
+              <span class="small muted">ستون‌های جدول:</span>
+              ${BULK_FIELDS.map((f) => `
+                <label class="bulk-col-toggle${bulkState.cols.includes(f.key) ? ' is-on' : ''}">
+                  <input type="checkbox" data-toggle-col="${f.key}"${bulkState.cols.includes(f.key) ? ' checked' : ''}${f.required ? ' disabled' : ''} />
+                  <span>${esc(f.label)}</span>
+                </label>`).join('')}
             </div>
-            <div class="field">
-              <label class="lbl" for="bulk-text">یا سلول‌ها را مستقیم از اکسل کپی و اینجا پیست کنید</label>
-              <textarea id="bulk-text" rows="8" placeholder="دریل بتون‌کن کارتن	4000000	3200000	4"></textarea>
+          </div>
+
+          <div class="xl-ribbon-row xl-tools">
+            <div class="xl-seg" role="group" aria-label="حالت حرکت با کلید اسپیس">
+              <button type="button" class="xl-seg-btn${bulkState.spaceMode === 'smart' ? ' is-active' : ''}" data-space-mode="smart" title="در فیلد عددی ۱ اسپیس، در نام کالا ۲ اسپیس">اسپیس هوشمند</button>
+              <button type="button" class="xl-seg-btn${bulkState.spaceMode === 'always' ? ' is-active' : ''}" data-space-mode="always" title="در همه خانه‌ها با یک اسپیس به سلول بعدی می‌رود">۱ اسپیس در همه خانه‌ها</button>
             </div>
-            <label class="check"><input type="checkbox" id="bulk-merge" checked /> <span>اگر کالایی با همین نام وجود دارد، به‌روز شود</span></label>
-            <div class="cluster" style="margin-top:var(--sp-4)">
-              <button type="button" class="btn" id="bulk-preview">بررسی و پیش‌نمایش</button>
-              <button type="button" class="btn" id="bulk-to-list">انتقال به حالت لیست</button>
-              <button type="button" class="btn btn-primary" id="bulk-apply">ثبت کالاها</button>
-            </div>`,
-        })}
-        ${card({ title: '۲) تطبیق ستون‌ها و پیش‌نمایش', id: 'bulk-preview-box', body: empty('هنوز فایلی انتخاب نشده', 'فایل اکسل (.xlsx) انتخاب کنید یا جدول را پیست کنید.', icon('upload', 28)) })}
+            <button type="button" class="btn btn-sm" id="xl-add-10">${icon('plus', 15)} ۱۰ ردیف</button>
+            <button type="button" class="btn btn-sm" id="xl-load-stock">بارگذاری کالاهای انبار</button>
+            <button type="button" class="btn btn-sm btn-ghost" id="xl-clear">پاک کردن جدول</button>
+          </div>
+        </div>
+
+        ${mappingBarHtml(bulkState.pendingFile)}
+
+        <div class="xl-formula-bar">
+          <span class="xl-ref ltr" id="xl-active-ref">A1</span>
+          <span class="xl-col-label" id="xl-active-label">${esc(fields[0]?.label || 'نام کالا')}</span>
+          <span class="xl-hint small muted">
+            ${bulkState.spaceMode === 'always'
+              ? 'Space / Tab: سلول بعدی • Enter: ردیف بعدی • Ctrl+V: چسباندن مستقیم از اکسل'
+              : `Space در عدد (و ۲ اسپیس در متن) یا Tab: سلول بعدی • Enter: ردیف بعدی • Ctrl+V از اکسل • خرید خالی = ${faNum(margin)}٪ کمتر از فروش`}
+          </span>
+        </div>
+
+        <div class="xl-viewport" id="xl-viewport">
+          <table class="xl-table" id="xl-table">
+            <thead>
+              <tr class="xl-letters">
+                <th class="xl-corner" rowspan="2">#</th>
+                ${fields.map((f, ci) => `
+                  <th class="xl-ch-letter" data-col-head="${ci}">
+                    <div class="xl-ch-ctrl">
+                      <button type="button" class="xl-move" data-move-col="${ci}" data-dir="-1"${ci === 0 ? ' disabled' : ''} title="انتقال ستون به راست" aria-label="انتقال ستون به راست">›</button>
+                      <span class="ltr">${colLetter(ci)}</span>
+                      <button type="button" class="xl-move" data-move-col="${ci}" data-dir="1"${ci === fields.length - 1 ? ' disabled' : ''} title="انتقال ستون به چپ" aria-label="انتقال ستون به چپ">‹</button>
+                    </div>
+                  </th>`).join('')}
+              </tr>
+              <tr class="xl-titles">
+                ${fields.map((f, ci) => `
+                  <th class="xl-ch-title${f.key === 'name' ? ' is-wide' : ''}" data-col-head="${ci}">${esc(f.label)}</th>`).join('')}
+              </tr>
+            </thead>
+            <tbody id="xl-tbody">
+              ${bulkState.rows.map((r, ri) => sheetRowHtml(r, ri, fields, margin)).join('')}
+            </tbody>
+          </table>
+        </div>
+
+        <div class="xl-status-bar">
+          <div class="xl-stats small">
+            <span>آماده ثبت: <b class="nums" id="xl-stat-count">${faNum(summary.count)}</b> کالا</span>
+            ${bulkState.cols.includes('stock') ? `<span>جمع موجودی: <b class="nums" id="xl-stat-units">${faNum(summary.totalUnits)}</b></span>` : ''}
+            ${bulkState.cols.includes('sell') ? `<span>ارزش فروش: <b class="nums" id="xl-stat-val">${money(summary.totalValue)}</b> تومان</span>` : ''}
+          </div>
+          <div class="xl-save-bar">
+            <label class="check" style="min-height:0;font-size:.84rem">
+              <input type="checkbox" id="bulk-merge" checked />
+              <span>به‌روزرسانی کالاهای هم‌نام</span>
+            </label>
+            <button type="button" class="btn btn-primary" id="xl-save">
+              ثبت <span id="xl-btn-count">${faNum(summary.count)}</span> کالا در انبار
+            </button>
+          </div>
+        </div>
       </div>`;
   },
 
   mount(root, ctx) {
-    const mode = ctx.params.mode === 'file' ? 'file' : 'list';
+    const tbody = $('#xl-tbody', root);
+    const tableEl = $('#xl-table', root);
+    const fileInput = $('#xl-file-input', root);
+    const margin = num(ctx.state.settings.autoMargin);
 
-    // دکمه‌های مشترک سرصفحه و تب‌ها
-    root.addEventListener('click', (e) => {
-      const m = e.target.closest('[data-mode]');
-      if (m) {
-        ctx.setParams({ mode: m.dataset.mode });
+    const fields = () => activeBulkFields();
+
+    const updateSummary = () => {
+      const s = sheetSummary(bulkState.rows, bulkState.cols);
+      const c1 = $('#xl-stat-count', root);
+      const c2 = $('#xl-btn-count', root);
+      const u = $('#xl-stat-units', root);
+      const v = $('#xl-stat-val', root);
+      if (c1) c1.textContent = faNum(s.count);
+      if (c2) c2.textContent = faNum(s.count);
+      if (u) u.textContent = faNum(s.totalUnits);
+      if (v) v.textContent = money(s.totalValue);
+    };
+
+    const appendRows = (count = 1) => {
+      const f = fields();
+      const start = bulkState.rows.length;
+      let html = '';
+      for (let i = 0; i < count; i += 1) {
+        const row = emptyBulkRow();
+        bulkState.rows.push(row);
+        html += sheetRowHtml(row, start + i, f, margin);
+      }
+      tbody.insertAdjacentHTML('beforeend', html);
+      return start;
+    };
+
+    const focusCell = (r, c, { selectAll = false } = {}) => {
+      const f = fields();
+      if (r < 0) r = 0;
+      if (c < 0) c = 0;
+      if (c >= f.length) { c = 0; r += 1; }
+      if (r >= bulkState.rows.length) appendRows(Math.max(5, r - bulkState.rows.length + 1));
+      const el = $(`[data-r="${r}"][data-c="${c}"]`, tbody);
+      if (!el) return;
+      el.focus();
+      if (selectAll && el.select) el.select();
+    };
+
+    const highlightActive = (el) => {
+      $$('.is-active-row', tbody).forEach((n) => n.classList.remove('is-active-row'));
+      $$('.is-active-col', tableEl).forEach((n) => n.classList.remove('is-active-col'));
+      if (!el) return;
+      const r = Number(el.dataset.r);
+      const c = Number(el.dataset.c);
+      const f = fields()[c];
+      el.closest('tr')?.classList.add('is-active-row');
+      $$(`[data-col-head="${c}"]`, tableEl).forEach((n) => n.classList.add('is-active-col'));
+      const refEl = $('#xl-active-ref', root);
+      const lblEl = $('#xl-active-label', root);
+      if (refEl) refEl.textContent = `${colLetter(c)}${r + 1}`;
+      if (lblEl) lblEl.textContent = f?.label || '';
+    };
+
+    const syncRowState = (el) => {
+      const r = Number(el.dataset.r);
+      const field = el.dataset.field;
+      const row = bulkState.rows[r];
+      if (!row) return;
+      row[field] = el.value;
+      const tr = el.closest('tr');
+      if (tr) tr.classList.toggle('has-data', Boolean(String(row.name || '').trim()));
+      // به‌روزرسانی زندهٔ قیمت خرید پیشنهادی وقتی قیمت فروش تغییر می‌کند
+      if (field === 'sell' && bulkState.cols.includes('buy')) {
+        const buyInput = $(`[data-field="buy"]`, tr);
+        if (buyInput && !buyInput.value) {
+          buyInput.placeholder = num(row.sell) > 0 ? `خودکار: ${money(buyFromSell(row.sell, margin))}` : '';
+        }
+      }
+      updateSummary();
+    };
+
+    const loadItemsIntoSheet = (items) => {
+      if (!items.length) {
+        toast('هیچ ردیف معتبری پیدا نشد.', 'red');
+        return;
+      }
+      // اگر ستون‌هایی در فایل پر هستند و هنوز در جدول فعال نیستند، خودکار فعال شوند
+      ['sell', 'buy', 'stock', 'min', 'unit', 'loc'].forEach((k) => {
+        if (items.some((it) => it[k] !== undefined && it[k] !== '') && !bulkState.cols.includes(k)) {
+          bulkState.cols.push(k);
+        }
+      });
+      writeBulkCols(bulkState.cols);
+
+      const loaded = items.map((p) => ({
+        name: p.name || '',
+        sell: p.sell ?? '',
+        buy: p.buy ?? '',
+        stock: p.stock ?? '',
+        min: p.min ?? '',
+        unit: p.unit || UNITS[0],
+        loc: p.loc || '',
+      }));
+      // چند ردیف خالی در پایین برای ادامهٔ ورود دستی
+      const padCount = Math.max(5, INITIAL_SHEET_ROWS - loaded.length);
+      bulkState.rows = loaded.concat(makeEmptyRows(padCount));
+      ctx.refresh();
+    };
+
+    /* ---------------------- رویدادهای داخل شیت اکسل ---------------------- */
+
+    tbody.addEventListener('focusin', (e) => {
+      const el = e.target.closest('.xl-input');
+      if (el) highlightActive(el);
+    });
+
+    tbody.addEventListener('input', (e) => {
+      const el = e.target.closest('.xl-input');
+      if (el) syncRowState(el);
+    });
+
+    tbody.addEventListener('change', (e) => {
+      const el = e.target.closest('.xl-input');
+      if (el) syncRowState(el);
+    });
+
+    // چسباندن مستقیم چند سطر و چند ستون از اکسل واقعی داخل هر سلول جدول
+    tbody.addEventListener('paste', (e) => {
+      const el = e.target.closest('.xl-input');
+      if (!el) return;
+      const text = e.clipboardData?.getData('text/plain') || '';
+      if (!text.includes('\t') && !text.includes('\n')) return;
+
+      e.preventDefault();
+      let grid = parseRawTable(text);
+      if (!grid.length) return;
+      const startR = Number(el.dataset.r);
+      const startC = Number(el.dataset.c);
+      const f = fields();
+
+      // اگر روی سطر اول چسبانده شود و سطر اول عنوان باشد، خودکار با نگاشت عنوان وارد شود
+      if (startR === 0 && startC === 0 && isHeaderRow(grid[0])) {
+        const items = rowsToBulkItems(grid);
+        if (items.length) {
+          loadItemsIntoSheet(items);
+          toast(`${faNum(items.length)} ردیف از اکسل وارد جدول شد`, 'green');
+          return;
+        }
+      }
+
+      if (startR + grid.length >= bulkState.rows.length) {
+        appendRows(startR + grid.length - bulkState.rows.length + 5);
+      }
+
+      grid.forEach((cells, rOff) => {
+        const rowObj = bulkState.rows[startR + rOff];
+        if (!rowObj) return;
+        cells.forEach((val, cOff) => {
+          const targetField = f[startC + cOff];
+          if (!targetField) return;
+          rowObj[targetField.key] = val;
+        });
+      });
+
+      ctx.refresh();
+      toast(`${faNum(grid.length)} ردیف در جدول چسبانده شد`, 'green');
+    });
+
+    // ناوبری کامل اکسل + حرکت با کلید اسپیس
+    tbody.addEventListener('keydown', (e) => {
+      const el = e.target.closest('.xl-input');
+      if (!el) return;
+      const r = Number(el.dataset.r);
+      const c = Number(el.dataset.c);
+      const fList = fields();
+      const meta = fList[c];
+
+      // Tab / Shift+Tab: سلول بعدی / قبلی
+      if (e.key === 'Tab') {
+        e.preventDefault();
+        if (e.shiftKey) {
+          if (c > 0) focusCell(r, c - 1, { selectAll: true });
+          else if (r > 0) focusCell(r - 1, fList.length - 1, { selectAll: true });
+        } else {
+          focusCell(r, c + 1, { selectAll: true });
+        }
         return;
       }
 
-      if (e.target.closest('[data-sample-xlsx]')) {
-        const active = BULK_FIELDS.filter((f) => bulkState.cols.includes(f.key));
-        const sample1 = { name: 'دریل چکشی ۸۰۰ وات', sell: 4200000, buy: 3350000, stock: 5, min: 2, unit: 'عدد', loc: 'قفسه A1' };
-        const sample2 = { name: 'پیچ خودکار ۴۰ میلی', sell: 65000, buy: 48000, stock: 40, min: 10, unit: 'بسته', loc: 'قفسه B3' };
-        const rows = [
-          active.map((f) => f.label),
-          active.map((f) => sample1[f.key]),
-          active.map((f) => sample2[f.key]),
-        ];
-        const bytes = buildXlsx(rows, 'کالاها');
-        download('hesabyar-nemoone-kala.xlsx', bytes, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-        toast('فایل نمونه اکسل (.xlsx) دانلود شد', 'green');
+      // Enter: رفتن مستقیم به اولین خانهٔ ردیف بعدی (ثبت سریع ردیف و پرش به کالای بعد)
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        if (e.shiftKey) focusCell(Math.max(0, r - 1), c, { selectAll: true });
+        else focusCell(r + 1, 0, { selectAll: true });
         return;
       }
 
-      if (e.target.closest('[data-sample-csv]')) {
-        const active = BULK_FIELDS.filter((f) => bulkState.cols.includes(f.key));
-        const sample1 = { name: 'دریل چکشی ۸۰۰ وات', sell: 4200000, buy: 3350000, stock: 5, min: 2, unit: 'عدد', loc: 'قفسه A1' };
-        const sample2 = { name: 'پیچ خودکار ۴۰ میلی', sell: 65000, buy: 48000, stock: 40, min: 10, unit: 'بسته', loc: 'قفسه B3' };
-        const csv = [
-          active.map((f) => f.label).join(','),
-          active.map((f) => sample1[f.key]).join(','),
-          active.map((f) => sample2[f.key]).join(','),
-        ].join('\n');
-        download('hesabyar-nemoone-kala.csv', csv, 'text/csv;charset=utf-8');
+      // کلیدهای جهت‌نما مثل اکسل
+      if (e.key === 'ArrowDown' && el.tagName !== 'SELECT') {
+        e.preventDefault();
+        focusCell(r + 1, c);
+        return;
+      }
+      if (e.key === 'ArrowUp' && el.tagName !== 'SELECT') {
+        e.preventDefault();
+        focusCell(Math.max(0, r - 1), c);
+        return;
+      }
+      if (e.key === 'ArrowLeft' && el.tagName !== 'SELECT') {
+        // در چیدمان راست‌به‌چپ، جهت چپ = ستون بعدی (وقتی مکان‌نما در انتهای متن است)
+        const atEnd = el.selectionStart === el.value.length && el.selectionEnd === el.value.length;
+        if (atEnd) { e.preventDefault(); focusCell(r, c + 1); }
+        return;
+      }
+      if (e.key === 'ArrowRight' && el.tagName !== 'SELECT') {
+        // در چیدمان راست‌به‌چپ، جهت راست = ستون قبلی (وقتی مکان‌نما در ابتدای متن است)
+        const atStart = el.selectionStart === 0 && el.selectionEnd === 0;
+        if (atStart && c > 0) { e.preventDefault(); focusCell(r, c - 1); }
+        return;
+      }
+
+      // کلید اسپیس: حرکت به آیتم / سلول بعدی
+      if (e.key === ' ' || e.code === 'Space') {
+        const isNumericOrSelect = !!(meta?.numeric || meta?.isUnit || el.tagName === 'SELECT');
+        if (bulkState.spaceMode === 'always' || isNumericOrSelect) {
+          e.preventDefault();
+          focusCell(r, c + 1, { selectAll: true });
+          return;
+        }
+        // اسپیس هوشمند در فیلدهای متنی: با دوبار اسپیس در انتهای متن، فاصله اضافه پاک و به سلول بعدی می‌رود
+        const val = el.value || '';
+        const atEnd = el.selectionStart === val.length && el.selectionEnd === val.length;
+        if (atEnd && val.trim() && /\s$/.test(val)) {
+          e.preventDefault();
+          el.value = val.trimEnd();
+          syncRowState(el);
+          focusCell(r, c + 1, { selectAll: true });
+        }
       }
     });
 
-    /* -------------------------- منطق حالت لیست سریع -------------------------- */
-    if (mode === 'list') {
-      const rowsHost = $('#bulk-list-rows', root);
-      const countEl = $('#bulk-valid-count', root);
-      const activeFields = () => BULK_FIELDS.filter((f) => bulkState.cols.includes(f.key));
+    /* ---------------------- رویدادهای نوار ابزار و فایل ---------------------- */
 
-      const syncCount = () => {
-        const n = bulkState.listRows.filter((r) => String(r.name || '').trim()).length;
-        if (countEl) countEl.textContent = faNum(n);
-      };
-
-      const appendRowAndFocus = () => {
-        const idx = bulkState.listRows.length;
-        bulkState.listRows.push(emptyBulkRow());
-        rowsHost.insertAdjacentHTML('beforeend', bulkListRowHtml(bulkState.listRows[idx], idx, activeFields()));
-        const nextRow = $(`[data-list-row="${idx}"]`, rowsHost);
-        const firstInput = $('[data-field]', nextRow);
-        firstInput?.focus();
-      };
-
-      const focusNextCell = (currentEl) => {
-        const controls = $$('[data-field]', rowsHost);
-        const pos = controls.indexOf(currentEl);
-        if (pos >= 0 && pos < controls.length - 1) {
-          controls[pos + 1].focus();
-          if (controls[pos + 1].select) controls[pos + 1].select();
-        } else {
-          appendRowAndFocus();
+    root.addEventListener('change', (e) => {
+      // فعال/غیرفعال کردن ستون‌های جدول
+      const colToggle = e.target.closest('[data-toggle-col]');
+      if (colToggle) {
+        const key = colToggle.dataset.toggleCol;
+        if (colToggle.checked) {
+          if (!bulkState.cols.includes(key)) bulkState.cols.push(key);
+        } else if (key !== 'name') {
+          bulkState.cols = bulkState.cols.filter((k) => k !== key);
         }
-      };
-
-      const focusVertical = (currentEl, delta) => {
-        const rowIdx = Number(currentEl.dataset.rowIdx);
-        const field = currentEl.dataset.field;
-        const targetIdx = rowIdx + delta;
-        if (targetIdx < 0) return;
-        if (targetIdx >= bulkState.listRows.length) {
-          if (delta > 0) appendRowAndFocus();
-          return;
-        }
-        const target = $(`[data-list-row="${targetIdx}"] [data-field="${field}"]`, rowsHost);
-        target?.focus();
-      };
-
-      // ذخیره هم‌زمان تغییرات در bulkState
-      rowsHost.addEventListener('input', (e) => {
-        const el = e.target.closest('[data-field]');
-        if (!el) return;
-        const idx = Number(el.dataset.rowIdx);
-        if (bulkState.listRows[idx]) {
-          bulkState.listRows[idx][el.dataset.field] = el.value;
-          syncCount();
-        }
-      });
-
-      rowsHost.addEventListener('change', (e) => {
-        const el = e.target.closest('[data-field]');
-        if (!el) return;
-        const idx = Number(el.dataset.rowIdx);
-        if (bulkState.listRows[idx]) {
-          bulkState.listRows[idx][el.dataset.field] = el.value;
-          syncCount();
-        }
-      });
-
-      // ناوبری با اسپیس، Enter و کلیدهای جهت‌نما
-      rowsHost.addEventListener('keydown', (e) => {
-        const el = e.target.closest('[data-field]');
-        if (!el) return;
-        const field = el.dataset.field;
-        const meta = BULK_FIELDS.find((f) => f.key === field);
-
-        if (e.key === 'Enter') {
-          e.preventDefault();
-          focusNextCell(el);
-          return;
-        }
-
-        if (e.key === 'ArrowDown' && el.tagName !== 'SELECT') {
-          e.preventDefault();
-          focusVertical(el, 1);
-          return;
-        }
-        if (e.key === 'ArrowUp' && el.tagName !== 'SELECT') {
-          e.preventDefault();
-          focusVertical(el, -1);
-          return;
-        }
-
-        if (e.key === ' ' || e.code === 'Space') {
-          const isNumericOrSelect = !!(meta?.numeric || meta?.isUnit || el.tagName === 'SELECT');
-          if (bulkState.spaceMode === 'always' || isNumericOrSelect) {
-            e.preventDefault();
-            focusNextCell(el);
-            return;
-          }
-          // حالت هوشمند در فیلد متنی (نام کالا / محل):
-          // اگر مقدار خالی است یا با فاصله تمام شده (دوبار اسپیس)، فاصله اضافی حذف و به خانه بعدی می‌رود
-          const val = el.value || '';
-          const atEnd = el.selectionStart === val.length && el.selectionEnd === val.length;
-          if (atEnd && val.trim() && /\s$/.test(val)) {
-            e.preventDefault();
-            el.value = val.trimEnd();
-            const idx = Number(el.dataset.rowIdx);
-            if (bulkState.listRows[idx]) bulkState.listRows[idx][field] = el.value;
-            focusNextCell(el);
-            return;
-          }
-        }
-
-        // حذف ردیف خالی با Backspace روی اولین خانه
-        if (e.key === 'Backspace' && field === 'name' && !el.value && bulkState.listRows.length > 1) {
-          const idx = Number(el.dataset.rowIdx);
-          const row = bulkState.listRows[idx];
-          const isEmpty = !row || (!row.name && !row.sell && !row.buy && !row.stock);
-          if (isEmpty) {
-            e.preventDefault();
-            bulkState.listRows.splice(idx, 1);
-            ctx.refresh();
-          }
-        }
-      });
-
-      // تغییر ستون‌های فعال و حالت اسپیس
-      root.addEventListener('change', (e) => {
-        const colToggle = e.target.closest('[data-toggle-col]');
-        if (colToggle) {
-          const key = colToggle.dataset.toggleCol;
-          if (colToggle.checked) {
-            if (!bulkState.cols.includes(key)) bulkState.cols.push(key);
-          } else if (key !== 'name') {
-            bulkState.cols = bulkState.cols.filter((k) => k !== key);
-          }
-          bulkState.cols = BULK_FIELDS.map((f) => f.key).filter((k) => bulkState.cols.includes(k));
-          writeBulkCols(bulkState.cols);
-          ctx.refresh();
-          return;
-        }
-        if (e.target.id === 'bulk-space-all') {
-          bulkState.spaceMode = e.target.checked ? 'always' : 'smart';
-          writeSpaceMode(bulkState.spaceMode);
-          ctx.refresh();
-        }
-      });
-
-      root.addEventListener('click', (e) => {
-        if (e.target.closest('#bulk-add-row')) {
-          appendRowAndFocus();
-          return;
-        }
-        const rm = e.target.closest('[data-rm-row]');
-        if (rm) {
-          const idx = Number(rm.dataset.rmRow);
-          if (bulkState.listRows.length > 1) bulkState.listRows.splice(idx, 1);
-          else bulkState.listRows[0] = emptyBulkRow();
-          ctx.refresh();
-          return;
-        }
-        if (e.target.closest('#bulk-clear-list')) {
-          bulkState.listRows = [emptyBulkRow()];
-          ctx.refresh();
-          toast('لیست پاک شد');
-          return;
-        }
-        if (e.target.closest('#bulk-save-list')) {
-          const items = bulkState.listRows
-            .map((r) => ({
-              name: cellText(r.name) || '',
-              sell: bulkState.cols.includes('sell') ? cellNum(r.sell) : undefined,
-              buy: bulkState.cols.includes('buy') ? cellNum(r.buy) : undefined,
-              stock: bulkState.cols.includes('stock') ? cellNum(r.stock) : undefined,
-              min: bulkState.cols.includes('min') ? cellNum(r.min) : undefined,
-              unit: bulkState.cols.includes('unit') ? cellText(r.unit) : undefined,
-              loc: bulkState.cols.includes('loc') ? cellText(r.loc) : undefined,
-            }))
-            .filter((p) => p.name);
-          const merge = $('#bulk-merge', root)?.checked !== false;
-          const res = commitBulkItems(ctx, items, { merge });
-          if (res) {
-            bulkState.listRows = [emptyBulkRow()];
-            toast(`${faNum(res.added)} کالای جدید و ${faNum(res.updated)} به‌روزرسانی ثبت شد`, 'green');
-            ctx.go('products');
-          }
-        }
-      });
-
-      // فوکوس خودکار روی آخرین خانهٔ خالی هنگام باز شدن صفحه
-      const firstEmpty = $$('[data-field="name"]', rowsHost).find((el) => !el.value) || $('[data-field]', rowsHost);
-      if (firstEmpty) setTimeout(() => firstEmpty.focus(), 40);
-      return;
-    }
-
-    /* ---------------------- منطق فایل اکسل (.xlsx) و CSV ---------------------- */
-    const textEl = () => $('#bulk-text', root);
-    const previewBox = () => $('#bulk-preview-box .card-body', root);
-
-    const renderFilePreview = () => {
-      const box = previewBox();
-      if (!box) return [];
-      const rows = bulkState.rawRows;
-      if (!rows.length) {
-        box.innerHTML = empty('داده‌ای شناسایی نشد', 'فایل اکسل (.xlsx) انتخاب کنید یا جدول را پیست کنید.', icon('upload', 28));
-        return [];
+        writeBulkCols(bulkState.cols);
+        ctx.refresh();
+        return;
       }
 
-      const colCount = Math.max(...rows.slice(0, 10).map((r) => r.length), 1);
-      const headerRow = rows[0] || [];
-      const colOptions = [
-        { v: '-1', t: '— نادیده بگیر —' },
-        ...Array.from({ length: colCount }, (_, i) => ({
-          v: String(i),
-          t: `ستون ${faNum(i + 1)}${bulkState.hasHeader && headerRow[i] ? ` (${headerRow[i]})` : ''}`,
-        })),
-      ];
+      // تنظیمات نگاشت فایل اکسل
+      if (e.target.id === 'xl-has-header' && bulkState.pendingFile) {
+        bulkState.pendingFile.hasHeader = e.target.checked;
+        ctx.refresh();
+        return;
+      }
+      if (e.target.name && e.target.name.startsWith('map_') && bulkState.pendingFile) {
+        const key = e.target.name.slice(4);
+        const val = Number(e.target.value);
+        if (val < 0) delete bulkState.pendingFile.colMap[key];
+        else bulkState.pendingFile.colMap[key] = val;
+      }
+    });
 
-      const mappingHtml = `
-        <div class="bulk-map-box">
-          <div class="cluster" style="margin-bottom:var(--sp-2)">
-            <span class="small muted">${bulkState.sourceLabel ? `منبع: <b>${esc(bulkState.sourceLabel)}</b> — ` : ''}${faNum(rows.length)} سطر خوانده شد</span>
-            <label class="check push" style="min-height:0;font-size:.82rem">
-              <input type="checkbox" id="bulk-has-header"${bulkState.hasHeader ? ' checked' : ''} />
-              <span>سطر اول عنوان ستون‌هاست</span>
-            </label>
-          </div>
-          <div class="form-grid">
-            ${BULK_FIELDS.map((f) => select(
-              `map_${f.key}`, f.label, colOptions,
-              bulkState.colMap[f.key] !== undefined ? String(bulkState.colMap[f.key]) : '-1',
-            )).join('')}
-          </div>
-        </div>`;
-
-      const items = rowsToBulkItems(rows, { hasHeader: bulkState.hasHeader, map: bulkState.colMap });
-      const margin = num(ctx.state.settings.autoMargin);
-
-      box.innerHTML = mappingHtml + (items.length
-        ? `<p class="small muted" style="margin:var(--sp-3) 0 var(--sp-2)"><b>${faNum(items.length)} کالا</b> آمادهٔ ثبت است${items.length > 50 ? ' (نمایش ۵۰ ردیف اول)' : ''}:</p>`
-          + table([
-            { key: 'name', label: 'کالا' },
-            { key: 'sell', label: 'فروش', num: true },
-            { key: 'buy', label: 'خرید', num: true },
-            { key: 'stock', label: 'موجودی', num: true },
-            ...(bulkState.colMap.unit >= 0 ? [{ key: 'unit', label: 'واحد' }] : []),
-            ...(bulkState.colMap.loc >= 0 ? [{ key: 'loc', label: 'محل' }] : []),
-          ], items.slice(0, 50).map((p) => ({
-            name: esc(p.name),
-            sell: money(p.sell ?? 0),
-            buy: money(p.buy ?? buyFromSell(p.sell ?? 0, margin)),
-            stock: faNum(p.stock ?? 0),
-            unit: esc(p.unit || UNITS[0]),
-            loc: esc(p.loc || '—'),
-          })))
-        : empty('کالایی شناسایی نشد', 'نگاشت ستون «نام کالا» را بررسی کنید.', icon('upload', 28)));
-
-      return items;
-    };
-
-    const loadRows = (rows, label) => {
-      bulkState.rawRows = rows;
-      bulkState.sourceLabel = label;
-      const detected = detectColumnMap(rows, bulkState.cols);
-      bulkState.hasHeader = detected.hasHeader;
-      bulkState.colMap = detected.map;
-      return renderFilePreview();
-    };
-
-    $('#bulk-file', root).addEventListener('change', async (e) => {
+    fileInput?.addEventListener('change', async (e) => {
       const file = e.target.files?.[0];
       if (!file) return;
+      e.target.value = '';
       try {
         const buf = await file.arrayBuffer();
         const head = new Uint8Array(buf.slice(0, 4));
         const isZip = head[0] === 0x50 && head[1] === 0x4b;
         if (/\.xls$/i.test(file.name) && !isZip) {
           toast('فرمت قدیمی .xls پشتیبانی نمی‌شود؛ فایل را در اکسل با فرمت .xlsx یا CSV ذخیره کنید.', 'red');
-          e.target.value = '';
           return;
         }
-        if (isZip || /\.xlsx$/i.test(file.name)) {
-          const rows = await parseXlsx(buf);
-          const items = loadRows(rows, file.name);
-          toast(`فایل اکسل خوانده شد (${faNum(items.length)} کالا)`, 'green');
-        } else {
-          const txt = new TextDecoder('utf-8').decode(buf).replace(/^\ufeff/, '');
-          textEl().value = txt;
-          const items = loadRows(parseRawTable(txt), file.name);
-          toast(`فایل خوانده شد (${faNum(items.length)} کالا)`, 'green');
+        const rawRows = (isZip || /\.xlsx$/i.test(file.name))
+          ? await parseXlsx(buf)
+          : parseRawTable(new TextDecoder('utf-8').decode(buf).replace(/^\ufeff/, ''));
+
+        if (!rawRows.length) {
+          toast('ردیفی در این فایل پیدا نشد.', 'red');
+          return;
         }
+
+        const detected = detectColumnMap(rawRows, bulkState.cols);
+        bulkState.pendingFile = {
+          label: file.name,
+          rawRows,
+          hasHeader: detected.hasHeader,
+          colMap: detected.map,
+        };
+        const items = rowsToBulkItems(rawRows, detected);
+        loadItemsIntoSheet(items);
+        toast(`${faNum(items.length)} کالا از «${file.name}» وارد جدول اکسل شد`, 'green');
       } catch (err) {
         toast(err?.message || 'خواندن فایل ممکن نشد.', 'red');
       }
     });
 
-    // تغییر نگاشت ستون‌ها یا تیک سطر عنوان
-    root.addEventListener('change', (e) => {
-      if (e.target.id === 'bulk-has-header') {
-        bulkState.hasHeader = e.target.checked;
-        renderFilePreview();
-        return;
-      }
-      if (e.target.name && e.target.name.startsWith('map_')) {
-        const key = e.target.name.slice(4);
-        const val = Number(e.target.value);
-        if (val < 0) delete bulkState.colMap[key];
-        else bulkState.colMap[key] = val;
-        renderFilePreview();
-      }
-    });
-
     root.addEventListener('click', (e) => {
-      if (e.target.closest('#bulk-preview')) {
-        const txt = textEl().value.trim();
-        if (txt) loadRows(parseRawTable(txt), 'جدول پیست‌شده');
-        else renderFilePreview();
+      if (e.target.closest('[data-xl-open]')) {
+        fileInput?.click();
         return;
       }
 
-      if (e.target.closest('#bulk-to-list')) {
-        const txt = textEl().value.trim();
-        const items = txt && !bulkState.rawRows.length
-          ? loadRows(parseRawTable(txt), 'جدول پیست‌شده')
-          : rowsToBulkItems(bulkState.rawRows, { hasHeader: bulkState.hasHeader, map: bulkState.colMap });
-        if (!items.length) { toast('داده‌ای برای انتقال به لیست وجود ندارد.', 'red'); return; }
-        bulkState.listRows = items.map((p) => ({
-          name: p.name || '',
-          sell: p.sell ?? '',
-          buy: p.buy ?? '',
-          stock: p.stock ?? '',
-          min: p.min ?? '',
-          unit: p.unit || UNITS[0],
-          loc: p.loc || '',
-        }));
-        toast(`${faNum(items.length)} کالا به حالت لیست منتقل شد`, 'green');
-        ctx.setParams({ mode: 'list' });
+      if (e.target.closest('[data-xl-export]')) {
+        const active = fields();
+        const filled = bulkState.rows.filter((r) => String(r.name || '').trim());
+        const sample1 = { name: 'دریل چکشی ۸۰۰ وات', sell: 4200000, buy: 3350000, stock: 5, min: 2, unit: 'عدد', loc: 'قفسه A1' };
+        const sample2 = { name: 'پیچ خودکار ۴۰ میلی', sell: 65000, buy: 48000, stock: 40, min: 10, unit: 'بسته', loc: 'قفسه B3' };
+        const dataRows = filled.length
+          ? filled.map((r) => active.map((f) => (f.numeric && cellNum(r[f.key]) !== undefined ? num(r[f.key]) : (r[f.key] ?? ''))))
+          : [active.map((f) => sample1[f.key]), active.map((f) => sample2[f.key])];
+        const bytes = buildXlsx([active.map((f) => f.label), ...dataRows], 'کالاها');
+        download(
+          filled.length ? 'hesabyar-kala-sheet.xlsx' : 'hesabyar-nemoone-kala.xlsx',
+          bytes,
+          'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        );
+        toast(filled.length ? 'جدول فعلی به صورت فایل اکسل دانلود شد' : 'فایل نمونه اکسل (.xlsx) دانلود شد', 'green');
         return;
       }
 
-      if (e.target.closest('#bulk-apply')) {
-        const txt = textEl().value.trim();
-        const items = txt && !bulkState.rawRows.length
-          ? loadRows(parseRawTable(txt), 'جدول پیست‌شده')
-          : rowsToBulkItems(bulkState.rawRows, { hasHeader: bulkState.hasHeader, map: bulkState.colMap });
+      // تغییر حالت اسپیس
+      const spBtn = e.target.closest('[data-space-mode]');
+      if (spBtn) {
+        bulkState.spaceMode = spBtn.dataset.spaceMode === 'always' ? 'always' : 'smart';
+        writeSpaceMode(bulkState.spaceMode);
+        ctx.refresh();
+        return;
+      }
+
+      // جابه‌جایی ترتیب ستون‌ها
+      const moveBtn = e.target.closest('[data-move-col]');
+      if (moveBtn) {
+        const idx = Number(moveBtn.dataset.moveCol);
+        const dir = Number(moveBtn.dataset.dir);
+        const target = idx + dir;
+        if (target >= 0 && target < bulkState.cols.length) {
+          const copy = [...bulkState.cols];
+          [copy[idx], copy[target]] = [copy[target], copy[idx]];
+          bulkState.cols = copy;
+          writeBulkCols(bulkState.cols);
+          ctx.refresh();
+        }
+        return;
+      }
+
+      // حذف یک ردیف
+      const delRow = e.target.closest('[data-del-row]');
+      if (delRow) {
+        const idx = Number(delRow.dataset.delRow);
+        bulkState.rows.splice(idx, 1);
+        if (bulkState.rows.length < INITIAL_SHEET_ROWS) bulkState.rows.push(emptyBulkRow());
+        ctx.refresh();
+        return;
+      }
+
+      if (e.target.closest('#xl-add-10')) {
+        const firstNew = appendRows(10);
+        focusCell(firstNew, 0);
+        return;
+      }
+
+      if (e.target.closest('#xl-load-stock')) {
+        if (!ctx.state.products.length) {
+          toast('هنوز کالایی در انبار ثبت نشده است.', 'orange');
+          return;
+        }
+        const sorted = ctx.state.products.slice().sort((a, b) => String(a.name).localeCompare(String(b.name), 'fa'));
+        loadItemsIntoSheet(sorted.map((p) => ({
+          name: p.name, sell: num(p.sell), buy: num(p.buy), stock: num(p.stock),
+          min: num(p.min), unit: p.unit || UNITS[0], loc: p.loc || '',
+        })));
+        toast(`${faNum(sorted.length)} کالای انبار برای ویرایش وارد جدول اکسل شد`, 'green');
+        return;
+      }
+
+      if (e.target.closest('#xl-clear')) {
+        bulkState.rows = makeEmptyRows(INITIAL_SHEET_ROWS);
+        bulkState.pendingFile = null;
+        ctx.refresh();
+        toast('جدول پاک شد');
+        return;
+      }
+
+      if (e.target.closest('#xl-apply-map') && bulkState.pendingFile) {
+        const pf = bulkState.pendingFile;
+        const items = rowsToBulkItems(pf.rawRows, { hasHeader: pf.hasHeader, map: pf.colMap });
+        loadItemsIntoSheet(items);
+        toast(`${faNum(items.length)} کالا با نگاشت جدید بارگذاری شد`, 'green');
+        return;
+      }
+
+      if (e.target.closest('#xl-close-map')) {
+        bulkState.pendingFile = null;
+        ctx.refresh();
+        return;
+      }
+
+      if (e.target.closest('#xl-save')) {
+        const items = bulkState.rows
+          .map((r) => ({
+            name: cellText(r.name) || '',
+            sell: bulkState.cols.includes('sell') ? cellNum(r.sell) : undefined,
+            buy: bulkState.cols.includes('buy') ? cellNum(r.buy) : undefined,
+            stock: bulkState.cols.includes('stock') ? cellNum(r.stock) : undefined,
+            min: bulkState.cols.includes('min') ? cellNum(r.min) : undefined,
+            unit: bulkState.cols.includes('unit') ? cellText(r.unit) : undefined,
+            loc: bulkState.cols.includes('loc') ? cellText(r.loc) : undefined,
+          }))
+          .filter((p) => p.name);
         const merge = $('#bulk-merge', root)?.checked !== false;
         const res = commitBulkItems(ctx, items, { merge });
         if (res) {
-          bulkState.rawRows = [];
-          bulkState.sourceLabel = '';
-          textEl().value = '';
+          bulkState.rows = makeEmptyRows(INITIAL_SHEET_ROWS);
+          bulkState.pendingFile = null;
           toast(`${faNum(res.added)} کالای جدید و ${faNum(res.updated)} به‌روزرسانی ثبت شد`, 'green');
           ctx.go('products');
         }
       }
     });
 
-    if (bulkState.rawRows.length) renderFilePreview();
+    // فوکوس خودکار روی اولین سطر خالی جدول هنگام باز شدن صفحه
+    const firstEmptyIdx = bulkState.rows.findIndex((r) => !String(r.name || '').trim());
+    setTimeout(() => focusCell(firstEmptyIdx >= 0 ? firstEmptyIdx : 0, 0), 40);
   },
 };
 
