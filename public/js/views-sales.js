@@ -3,12 +3,12 @@
  */
 
 import {
-  CHEQUE_KINDS, INVOICE_KINDS, PAY_METHODS, UNITS,
-  cashTotal, chequesDueSoon, currentMonthKey, esc, faNum, invoiceBalance, invoicePaid,
+  CHEQUE_KINDS, INVOICE_KINDS, PAY_METHODS, SALES_SIGN, UNITS,
+  accountBalance, cashTotal, chequesDueSoon, currentMonthKey, esc, faNum, invoiceBalance, invoicePaid,
   invoiceProfit, invoiceStatus, invoiceSubtotal, invoiceTax, invoiceTotal, isoPlusDays,
-  isoToJalali, jalaliLong, lastMonthKeys, lowStock, money, moneyShort, monthExpense,
-  monthIncome, monthKey, monthKeyLabel, monthSalesProfit, num, payable, receivable,
-  enDigits, normText, roundTo, stockValue, todayIso, toman, uniq,
+  isoToJalali, jalaliLong, lowStock, money, moneyShort, monthExpense,
+  monthIncome, monthKeyLabel, monthSalesProfit, num, payable, receivable,
+  enDigits, normText, roundTo, stockValue, todayIso, toman,
   CAT_PURCHASE, CAT_PURCHASE_RETURN, CAT_SALE, CAT_SALE_RETURN,
   dayExpense, dayIncome, daySales, debounce, jalaliToIso, monthDays, sum,
 } from './core.js';
@@ -16,6 +16,7 @@ import {
   $, $$, banner, card, chip, confirmDialog, dateField, download, empty, icon,
   number as numberField, openDrawer, rowActions, select, stat, table, tabs, text, textarea, toast,
 } from './ui.js';
+import { buildXlsx, parseXlsx } from './xlsx.js';
 
 export const contactOptions = (state) => state.contacts.map((c) => ({ v: c.id, t: c.name }));
 export const accountOptions = (state) => state.accounts.map((a) => ({ v: a.id, t: a.name }));
@@ -73,9 +74,9 @@ export const dashboard = {
     </div>`;
 
     const meters = state.accounts.length ? `<div class="meters">${(() => {
-      const total = Math.max(1, ...state.accounts.map((a) => Math.abs(ctxBalance(a.id, state))));
+      const total = Math.max(1, ...state.accounts.map((a) => Math.abs(accountBalance(a.id, state))));
       return state.accounts.map((a) => {
-        const b = ctxBalance(a.id, state);
+        const b = accountBalance(a.id, state);
         return `<div class="meter">
           <span class="name">${esc(a.name)}</span>
           <span class="track"><span class="fill" data-tone="${b < 0 ? 'red' : 'blue'}" style="width:${(Math.abs(b) / total) * 100}%"></span></span>
@@ -144,21 +145,6 @@ export const dashboard = {
       </div>`;
   },
 };
-
-function ctxBalance(accountId, state) {
-  const account = state.accounts.find((a) => a.id === accountId);
-  if (!account) return 0;
-  let balance = num(account.opening);
-  state.txns.forEach((t) => {
-    if (t.type === 'درآمد' && t.accountId === accountId) balance += num(t.amount);
-    if (t.type === 'هزینه' && t.accountId === accountId) balance -= num(t.amount);
-    if (t.type === 'انتقال') {
-      if (t.accountId === accountId) balance -= num(t.amount);
-      if (t.toAccountId === accountId) balance += num(t.amount);
-    }
-  });
-  return balance;
-}
 
 /* =============================== فاکتورها =============================== */
 
@@ -348,12 +334,14 @@ function openInvoiceForm(ctx, invoice, options = {}) {
         ${textarea('note', 'توضیح', inv.note || '')}
       </div>
 
-      <h4 style="margin:var(--sp-4) 0 var(--sp-2)">پرداخت</h4>
-      <div class="form-grid">
-        ${select('payMethod', 'روش پرداخت', PAY_METHODS, 'نقد')}
-        ${numberField('payAmount', 'مبلغ پرداختی (تومان)', '')}
-      </div>
-      <div class="form-grid" id="pay-extra"></div>
+      ${isEdit
+        ? banner('پرداخت‌های ثبت‌شده حفظ می‌شوند؛ برای ثبت دریافت یا پرداخت جدید از بخش «طرف حساب‌ها ← تسویه» یا «درآمد و هزینه» استفاده کنید.', 'blue', icon('info'))
+        : `<h4 style="margin:var(--sp-4) 0 var(--sp-2)">پرداخت</h4>
+          <div class="form-grid">
+            ${select('payMethod', 'روش پرداخت', PAY_METHODS, 'نقد')}
+            ${numberField('payAmount', 'مبلغ پرداختی (تومان)', '')}
+          </div>
+          <div class="form-grid" id="pay-extra"></div>`}
 
       <div id="purchase-box" class="totals" style="margin-top:var(--sp-3);display:none">
         <label class="check"><input type="checkbox" name="addToProducts"${settings.addNewFromPurchase ? ' checked' : ''} />
@@ -379,7 +367,7 @@ function openInvoiceForm(ctx, invoice, options = {}) {
         const subtotal = invoiceSubtotal(draft);
         const tax = invoiceTax(draft);
         const total = invoiceTotal(draft);
-        const paid = num($('[name=payAmount]', form).value);
+        const paid = isEdit ? invoicePaid(inv, state.txns) : num($('[name=payAmount]', form)?.value);
         $('#totals', form).innerHTML = `
           <div class="line"><span>جمع ردیف‌ها</span><b class="nums">${toman(subtotal)}</b></div>
           <div class="line"><span>تخفیف کل</span><b class="nums">${toman(draft.discount)}</b></div>
@@ -490,90 +478,118 @@ function openInvoiceForm(ctx, invoice, options = {}) {
 
       // خریدار می‌تواند از لیست طرف حساب‌ها انتخاب شود یا تازه ساخته شود
       let buyerId = values.contactId || values.creditContactId || '';
-      if (!buyerId && String(values.buyerName || '').trim()) {
-        buyerId = store.put('contact', {
-          name: String(values.buyerName).trim(),
-          role: isPurchase ? 'تأمین‌کننده' : 'مشتری',
-          phone: values.buyerPhone || '', nid: '', address: '',
-          note: 'ثبت خودکار از فاکتور',
-        }).id;
-      }
-      if (method === 'اعتباری' && !buyerId) {
+      if (!isEdit && method === 'اعتباری' && !buyerId && !String(values.buyerName || '').trim()) {
         toast('برای پرداخت اعتباری، طرف حساب را از لیست انتخاب کنید یا نام خریدار را بنویسید.', 'red');
         return false;
       }
 
-      // اگر کاربر در آغاز ویرایش «بله» را زده باشد، اثر ردیف‌های قبلی روی انبار برگشت می‌خورد
-      if (isEdit && restock) applyStockChange(store, state, invoice.kind, invoice.items || [], -1);
+      let missing = 0;
+      store.batch(() => {
+        if (!buyerId && String(values.buyerName || '').trim()) {
+          buyerId = store.put('contact', {
+            name: String(values.buyerName).trim(),
+            role: isPurchase ? 'تأمین‌کننده' : 'مشتری',
+            phone: values.buyerPhone || '', nid: '', address: '',
+            note: 'ثبت خودکار از فاکتور',
+          }).id;
+        }
 
-      // افزودن/به‌روزرسانی کالاها از فاکتور خرید
-      if (isPurchase && values.addToProducts && (!isEdit || restock)) {
-        items.forEach((it) => {
-          const existing = findProduct(state, it);
-          if (existing) {
-            store.put('product', {
-              ...existing,
-              buy: it.price || num(existing.buy),
-              sell: num(existing.sell) || roundTo(it.price * (1 + markup / 100)),
-              stock: num(existing.stock) + it.qty,
+        // اگر کاربر در آغاز ویرایش «بله» را زده باشد، اثر ردیف‌های قبلی روی انبار برگشت می‌خورد
+        if (isEdit && restock) applyStockChange(store, state, invoice.kind, invoice.items || [], -1);
+
+        // افزودن/به‌روزرسانی کالاها از فاکتور خرید
+        if (isPurchase && values.addToProducts && (!isEdit || restock)) {
+          items.forEach((it) => {
+            const existing = findProduct(state, it);
+            if (existing) {
+              store.put('product', {
+                ...existing,
+                buy: it.price || num(existing.buy),
+                sell: num(existing.sell) || roundTo(it.price * (1 + markup / 100)),
+                stock: num(existing.stock) + it.qty,
+              });
+            } else {
+              store.put('product', {
+                name: it.desc, sku: nextSku(state.products), unit: UNITS[0], loc: '',
+                buy: it.price, sell: roundTo(it.price * (1 + markup / 100)), stock: it.qty, min: 1,
+              });
+            }
+          });
+        } else if (!isEdit || restock) {
+          // موجودی بر اساس نوع فاکتور کم یا زیاد می‌شود
+          missing = applyStockChange(store, state, values.kind, items, 1);
+        }
+
+        const saved = store.put('invoice', {
+          id: inv.id, no: values.no || nextInvoiceNo(state), kind: values.kind,
+          date: values.date || todayIso(), due: values.due || values.date,
+          contactId: buyerId, discount: num(values.discount), taxRate: num(values.taxRate),
+          refKey: values.refKey || inv.refKey || '',
+          // پرداخت‌های قبلی (تراکنش‌های مرتبط) حفظ می‌شود؛ openingPaid فقط برای صدور جدید است
+          openingPaid: isEdit ? num(invoice.openingPaid) : 0, items, note: values.note,
+        });
+
+        const total = invoiceTotal(saved);
+        const isExpense = values.kind === 'خرید' || values.kind === 'مرجوعی فروش';
+        const cashCat = {
+          'فروش': CAT_SALE, 'خرید': CAT_PURCHASE,
+          'مرجوعی فروش': CAT_SALE_RETURN, 'مرجوعی خرید': CAT_PURCHASE_RETURN,
+        }[values.kind] || CAT_SALE;
+
+        if (!isEdit) {
+          const paid = method === 'اعتباری' ? 0 : Math.min(total, num(values.payAmount));
+          if (method === 'چک' && paid > 0) {
+            store.put('cheque', {
+              kind: isExpense ? CHEQUE_KINDS[1] : CHEQUE_KINDS[0],
+              no: values.chequeNo || '', bank: values.chequeBank || '', amount: paid,
+              due: values.chequeDue || values.date || todayIso(),
+              contactId: buyerId, status: 'در جریان',
+              note: `فاکتور #${saved.no}`, invoiceId: saved.id,
             });
-          } else {
-            store.put('product', {
-              name: it.desc, sku: nextSku(state.products), unit: UNITS[0], loc: '',
-              buy: it.price, sell: roundTo(it.price * (1 + markup / 100)), stock: it.qty, min: 1,
+          } else if (method !== 'اعتباری' && paid > 0) {
+            store.put('txn', {
+              date: values.date || todayIso(),
+              type: isExpense ? 'هزینه' : 'درآمد',
+              cat: cashCat,
+              amount: paid, accountId: values.payAccountId, contactId: buyerId,
+              method, note: `فاکتور #${saved.no}${values.posName ? ` — ${values.posName}` : ''}${values.payRef ? ` — ${values.payRef}` : ''}`,
+              invoiceId: saved.id,
             });
           }
-        });
-      } else if (!isEdit || restock) {
-        // موجودی بر اساس نوع فاکتور کم یا زیاد می‌شود
-        const missing = applyStockChange(store, state, values.kind, items, 1);
-        if (missing) toast(`${faNum(missing)} ردیف در لیست کالاها نبود؛ موجودی آن‌ها تغییر نکرد.`, 'orange');
-      }
 
-      const saved = store.put('invoice', {
-        id: inv.id, no: values.no || nextInvoiceNo(state), kind: values.kind,
-        date: values.date || todayIso(), due: values.due || values.date,
-        contactId: buyerId, discount: num(values.discount), taxRate: num(values.taxRate),
-        refKey: values.refKey || inv.refKey || '',
-        // پرداخت‌های قبلی (تراکنش‌های مرتبط) حفظ می‌شود؛ openingPaid فقط برای صدور جدید است
-        openingPaid: isEdit ? num(invoice.openingPaid) : 0, items, note: values.note,
+          // هر فروش/خرید حتی نسیه، خودکار در دفتر درآمد و هزینه ثبت می‌شود
+          const cashPart = method === 'چک' || method === 'اعتباری' ? 0 : paid;
+          ledgerEntry(store, saved, {
+            amount: total - cashPart, contactId: buyerId, method, date: values.date || todayIso(),
+          });
+        } else {
+          // هنگام ویرایش فاکتور، مبلغ ثبت خودکار نسیه (accrual) با جمع جدید هماهنگ می‌شود
+          const accruals = state.txns.filter((t) => t.invoiceId === saved.id && t.accrual);
+          const alreadyPaid = invoicePaid(saved, state.txns);
+          const neededAccrual = Math.max(0, total - alreadyPaid);
+          if (neededAccrual > 0) {
+            const first = accruals[0];
+            if (first) {
+              store.put('txn', {
+                ...first,
+                date: saved.date,
+                type: isExpense ? 'هزینه' : 'درآمد',
+                cat: cashCat,
+                amount: neededAccrual,
+                contactId: buyerId,
+                note: `${saved.kind} #${saved.no} — ثبت خودکار (دریافت‌نشده)`,
+              });
+              accruals.slice(1).forEach((extra) => store.remove('txn', extra.id));
+            } else {
+              ledgerEntry(store, saved, { amount: neededAccrual, contactId: buyerId, method: 'اعتباری', date: saved.date });
+            }
+          } else {
+            accruals.forEach((a) => store.remove('txn', a.id));
+          }
+        }
       });
 
-      const total = invoiceTotal(saved);
-      const paid = method === 'اعتباری' ? 0 : Math.min(total, num(values.payAmount));
-      const isExpense = values.kind === 'خرید' || values.kind === 'مرجوعی فروش';
-      const cashCat = {
-        'فروش': CAT_SALE, 'خرید': CAT_PURCHASE,
-        'مرجوعی فروش': CAT_SALE_RETURN, 'مرجوعی خرید': CAT_PURCHASE_RETURN,
-      }[values.kind] || CAT_SALE;
-
-      if (!isEdit && method === 'چک' && paid > 0) {
-        // چک به‌جای تراکنش نقدی، در دفتر چک‌ها ثبت می‌شود
-        store.put('cheque', {
-          kind: isExpense ? CHEQUE_KINDS[1] : CHEQUE_KINDS[0],
-          no: values.chequeNo || '', bank: values.chequeBank || '', amount: paid,
-          due: values.chequeDue || values.date || todayIso(),
-          contactId: buyerId, status: 'در جریان',
-          note: `فاکتور #${saved.no}`, invoiceId: saved.id,
-        });
-      } else if (!isEdit && method !== 'اعتباری' && paid > 0) {
-        store.put('txn', {
-          date: values.date || todayIso(),
-          type: isExpense ? 'هزینه' : 'درآمد',
-          cat: cashCat,
-          amount: paid, accountId: values.payAccountId, contactId: buyerId,
-          method, note: `فاکتور #${saved.no}${values.posName ? ` — ${values.posName}` : ''}${values.payRef ? ` — ${values.payRef}` : ''}`,
-          invoiceId: saved.id,
-        });
-      }
-
-      // هر فروش/خرید حتی نسیه، خودکار در دفتر درآمد و هزینه ثبت می‌شود
-      if (!isEdit) {
-        const cashPart = method === 'چک' || method === 'اعتباری' ? 0 : paid;
-        ledgerEntry(store, saved, {
-          amount: total - cashPart, contactId: buyerId, method, date: values.date || todayIso(),
-        });
-      }
+      if (missing) toast(`${faNum(missing)} ردیف در لیست کالاها نبود؛ موجودی آن‌ها تغییر نکرد.`, 'orange');
 
       toast('فاکتور ذخیره شد', 'green');
 
@@ -652,8 +668,8 @@ export const invoices = {
       };
     });
 
-    const totalSales = list.filter((i) => i.kind === 'فروش').reduce((a, i) => a + invoiceTotal(i), 0);
-    const totalProfit = list.filter((i) => i.kind === 'فروش').reduce((a, i) => a + invoiceProfit(i, state.products), 0);
+    const totalSales = list.filter((i) => SALES_SIGN[i.kind]).reduce((a, i) => a + SALES_SIGN[i.kind] * invoiceTotal(i), 0);
+    const totalProfit = list.filter((i) => SALES_SIGN[i.kind]).reduce((a, i) => a + SALES_SIGN[i.kind] * invoiceProfit(i, state.products), 0);
 
     return `
       <div class="grid cols-3" style="margin-bottom:var(--sp-4)">
@@ -721,11 +737,13 @@ export const invoices = {
             danger: false,
           });
         }
-        if (back) applyStockChange(ctx.store, ctx.state, inv.kind, inv.items || [], -1);
-        // ثبت خودکار نسیهٔ همین فاکتور هم حذف می‌شود تا درآمد ساختگی نماند
-        ctx.state.txns.filter((t) => t.invoiceId === inv.id && t.accrual)
-          .forEach((t) => ctx.store.remove('txn', t.id));
-        ctx.store.remove('invoice', inv.id);
+        ctx.store.batch(() => {
+          if (back) applyStockChange(ctx.store, ctx.state, inv.kind, inv.items || [], -1);
+          // ثبت خودکار نسیهٔ همین فاکتور هم حذف می‌شود تا درآمد ساختگی نماند
+          ctx.state.txns.filter((t) => t.invoiceId === inv.id && t.accrual)
+            .forEach((t) => ctx.store.remove('txn', t.id));
+          ctx.store.remove('invoice', inv.id);
+        });
         toast(back ? 'فاکتور حذف شد و موجودی برگشت' : 'فاکتور حذف شد');
       }
 
@@ -802,11 +820,13 @@ function priceBumpForm(ctx) {
       if (!percent) { toast('درصد را وارد کنید.', 'red'); return false; }
       const step = num(values.round) || 1;
       const targets = state.products;
-      targets.forEach((p) => store.put('product', {
-        ...p,
-        sell: roundTo(num(p.sell) * (1 + percent / 100), step),
-        buy: values.alsoBuy ? roundTo(num(p.buy) * (1 + percent / 100), step) : num(p.buy),
-      }));
+      store.batch(() => {
+        targets.forEach((p) => store.put('product', {
+          ...p,
+          sell: roundTo(num(p.sell) * (1 + percent / 100), step),
+          buy: values.alsoBuy ? roundTo(num(p.buy) * (1 + percent / 100), step) : num(p.buy),
+        }));
+      });
       toast(`قیمت ${faNum(targets.length)} کالا به‌روز شد`, 'green');
       ctx.refresh();
       return true;
@@ -945,46 +965,51 @@ export function quickSaleForm(ctx, product) {
       const date = values.date || todayIso();
       const method = values.payMethod || 'نقد';
       let contactId = values.contactId || values.creditContactId || '';
-      if (!contactId && String(values.buyerName || '').trim()) {
-        contactId = store.put('contact', {
-          name: String(values.buyerName).trim(), role: 'مشتری',
-          phone: values.buyerPhone || '', nid: '', address: '',
-          note: 'ثبت خودکار از فروش سریع',
-        }).id;
-      }
-      if (method === 'اعتباری' && !contactId) {
+      if (method === 'اعتباری' && !contactId && !String(values.buyerName || '').trim()) {
         toast('برای فروش اعتباری، مشتری را انتخاب کنید یا نام خریدار را بنویسید.', 'red');
         return false;
       }
 
-      const saved = store.put('invoice', {
-        no: nextInvoiceNo(state), kind: 'فروش', date, due: date,
-        contactId, discount: 0, taxRate: 0, openingPaid: 0, items, note: 'فروش سریع',
+      let missing = 0;
+      store.batch(() => {
+        if (!contactId && String(values.buyerName || '').trim()) {
+          contactId = store.put('contact', {
+            name: String(values.buyerName).trim(), role: 'مشتری',
+            phone: values.buyerPhone || '', nid: '', address: '',
+            note: 'ثبت خودکار از فروش سریع',
+          }).id;
+        }
+
+        const saved = store.put('invoice', {
+          no: nextInvoiceNo(state), kind: 'فروش', date, due: date,
+          contactId, discount: 0, taxRate: 0, openingPaid: 0, items, note: 'فروش سریع',
+        });
+
+        missing = applyStockChange(store, state, 'فروش', items, 1);
+
+        const total = invoiceTotal(saved);
+        const paid = method === 'اعتباری' ? 0 : Math.min(total, num(values.payAmount) || total);
+
+        if (method === 'چک' && paid > 0) {
+          store.put('cheque', {
+            kind: CHEQUE_KINDS[0], no: values.chequeNo || '', bank: values.chequeBank || '',
+            amount: paid, due: values.chequeDue || date, contactId, status: 'در جریان',
+            note: `فروش سریع #${saved.no}`, invoiceId: saved.id,
+          });
+        } else if (method !== 'اعتباری' && paid > 0) {
+          store.put('txn', {
+            date, type: 'درآمد', cat: CAT_SALE, amount: paid,
+            accountId: values.payAccountId, contactId, method,
+            note: `فروش سریع #${saved.no}${values.posName ? ` — ${values.posName}` : ''}${values.payRef ? ` — ${values.payRef}` : ''}`,
+            invoiceId: saved.id,
+          });
+        }
+
+        const cashPart = method === 'چک' || method === 'اعتباری' ? 0 : paid;
+        ledgerEntry(store, saved, { amount: total - cashPart, contactId, method, date });
       });
 
-      const missing = applyStockChange(store, state, 'فروش', items, 1);
       if (missing) toast(`${faNum(missing)} ردیف در انبار نبود؛ فقط در فاکتور ثبت شد.`, 'orange');
-
-      const total = invoiceTotal(saved);
-      const paid = method === 'اعتباری' ? 0 : Math.min(total, num(values.payAmount) || total);
-
-      if (method === 'چک' && paid > 0) {
-        store.put('cheque', {
-          kind: CHEQUE_KINDS[0], no: values.chequeNo || '', bank: values.chequeBank || '',
-          amount: paid, due: values.chequeDue || date, contactId, status: 'در جریان',
-          note: `فروش سریع #${saved.no}`, invoiceId: saved.id,
-        });
-      } else if (method !== 'اعتباری' && paid > 0) {
-        store.put('txn', {
-          date, type: 'درآمد', cat: CAT_SALE, amount: paid,
-          accountId: values.payAccountId, contactId, method,
-          note: `فروش سریع #${saved.no}${values.posName ? ` — ${values.posName}` : ''}${values.payRef ? ` — ${values.payRef}` : ''}`,
-          invoiceId: saved.id,
-        });
-      }
-
-      const cashPart = method === 'چک' || method === 'اعتباری' ? 0 : paid;
-      ledgerEntry(store, saved, { amount: total - cashPart, contactId, method, date });
 
       clearQuickDraft();
       toast(`فروش ${faNum(items.length)} ردیفی ثبت شد`, 'green');
@@ -1078,11 +1103,46 @@ export const products = {
   },
 };
 
-// دکمه‌های سرصفحه خارج از view-root هستند؛ این دو را app.js مدیریت می‌کند.
-products.headActions = { bump: priceBumpForm, create: productForm };
 products.quickSale = quickSaleForm;
 
 /* ============================== ورود گروهی ============================== */
+
+export const BULK_FIELDS = [
+  { key: 'name', label: 'نام کالا', required: true, numeric: false, placeholder: 'مثلاً دریل چکشی' },
+  { key: 'sell', label: 'قیمت فروش', required: false, numeric: true, placeholder: 'تومان' },
+  { key: 'buy', label: 'قیمت خرید', required: false, numeric: true, placeholder: 'خالی = خودکار' },
+  { key: 'stock', label: 'موجودی', required: false, numeric: true, placeholder: '۰' },
+  { key: 'min', label: 'حداقل موجودی', required: false, numeric: true, placeholder: '۱' },
+  { key: 'unit', label: 'واحد', required: false, numeric: false, isUnit: true, placeholder: 'عدد' },
+  { key: 'loc', label: 'محل نگهداری', required: false, numeric: false, placeholder: 'قفسه / انبار' },
+];
+
+const BULK_COLS_KEY = 'hesabyar.bulk.cols.v1';
+const BULK_SPACE_KEY = 'hesabyar.bulk.space.v1';
+const DEFAULT_BULK_COLS = ['name', 'sell', 'buy', 'stock'];
+
+const readBulkCols = () => {
+  try {
+    const saved = JSON.parse(localStorage.getItem(BULK_COLS_KEY) || 'null');
+    if (Array.isArray(saved) && saved.length) {
+      const valid = BULK_FIELDS.map((f) => f.key).filter((k) => k === 'name' || saved.includes(k));
+      return valid.length ? valid : [...DEFAULT_BULK_COLS];
+    }
+  } catch { /* بی‌اهمیت */ }
+  return [...DEFAULT_BULK_COLS];
+};
+
+const writeBulkCols = (cols) => {
+  try { localStorage.setItem(BULK_COLS_KEY, JSON.stringify(cols)); } catch { /* بی‌اهمیت */ }
+};
+
+const readSpaceMode = () => {
+  try { return localStorage.getItem(BULK_SPACE_KEY) === 'always' ? 'always' : 'smart'; } catch { return 'smart'; }
+};
+
+const writeSpaceMode = (mode) => {
+  try { localStorage.setItem(BULK_SPACE_KEY, mode); } catch { /* بی‌اهمیت */ }
+};
 
 const BULK_HEADER = 'نام کالا,قیمت فروش,قیمت خرید,موجودی';
 
@@ -1110,157 +1170,660 @@ function splitRow(line) {
   return cells.map((c) => c.trim());
 }
 
-const HEADER_WORDS = ['\u0646\u0627\u0645\u06a9\u0627\u0644\u0627', '\u0646\u0627\u0645', '\u06a9\u0627\u0644\u0627', '\u0634\u0631\u062d', '\u0645\u062d\u0635\u0648\u0644', '\u0646\u0627\u0645\u0645\u062d\u0635\u0648\u0644', 'name', 'productname', 'item', 'title'];
+const FIELD_HEADER_ALIASES = {
+  name: ['نامکالا', 'نام', 'کالا', 'شرح', 'شرحکالا', 'محصول', 'ناممحصول', 'عنوان', 'name', 'product', 'productname', 'item', 'title'],
+  sell: ['قیم فروش', 'قیمتفروش', 'فروش', 'فیفروش', 'قیمت', 'مبلغ', 'sell', 'price', 'saleprice', 'sellprice'],
+  buy: ['قیمتخرید', 'خرید', 'فیخرید', 'قیمتتمامشده', 'بها', 'buy', 'cost', 'buyprice', 'purchaseprice'],
+  stock: ['موجودی', 'تعداد', 'موجود', 'انبار', 'stock', 'qty', 'quantity', 'count'],
+  min: ['حداقل', 'حداقلموجودی', 'نقطهسفارش', 'min', 'minstock'],
+  unit: ['واحد', 'واحدشمارش', 'unit'],
+  loc: ['محل', 'محلنگهداری', 'قفسه', 'جایگاه', 'انبارمحل', 'loc', 'location', 'shelf'],
+};
 
-// سلول خالی undefined میماند تا با مقدار صفر اشتباه نشود
 const cellText = (v) => (String(v ?? '').trim() === '' ? undefined : String(v).trim());
 const cellNum = (v) => (String(v ?? '').trim() === '' ? undefined : num(v));
 
+function matchHeaderField(cell) {
+  const clean = normText(cell).replace(/[\s_\-()]/g, '');
+  if (!clean) return '';
+  for (const [key, aliases] of Object.entries(FIELD_HEADER_ALIASES)) {
+    if (aliases.some((a) => clean === normText(a).replace(/\s/g, ''))) return key;
+  }
+  return '';
+}
+
 function isHeaderRow(cells) {
-  const first = normText(cells[0] || '').replace(/\s/g, '');
-  if (HEADER_WORDS.some((w) => first === normText(w).replace(/\s/g, ''))) return true;
-  // اگر ستونهای قیمت متن غیرعددی دارند، این سطر عنوان است نه کالا
+  if (!Array.isArray(cells) || !cells.length) return false;
+  const matched = cells.map(matchHeaderField).filter(Boolean);
+  if (matched.length >= 2 || matchHeaderField(cells[0]) === 'name') return true;
   const priced = [cells[1], cells[2]].filter((c) => String(c ?? '').trim() !== '');
   return priced.length > 0 && priced.every((c) => !/[0-9]/.test(enDigits(String(c))));
 }
 
-export function parseBulk(raw) {
-  const lines = String(raw || '').replace(/^\ufeff/, '').split(/\r?\n/).filter((l) => l.trim());
-  if (!lines.length) return [];
-  const rows = lines.map(splitRow);
-  if (isHeaderRow(rows[0])) rows.shift();
-  return rows.map((cells) => ({
-    name: cellText(cells[0]) || '',
-    sell: cellNum(cells[1]),
-    buy: cellNum(cells[2]),
-    stock: cellNum(cells[3]),
+/** تشخیص خودکار نگاشت ستون‌ها از سطر عنوان (یا ترتیب پیش‌فرض) */
+export function detectColumnMap(rows, fallbackOrder = DEFAULT_BULK_COLS) {
+  const hasHeader = rows.length > 0 && isHeaderRow(rows[0]);
+  const map = {};
+  if (hasHeader) {
+    rows[0].forEach((cell, idx) => {
+      const field = matchHeaderField(cell);
+      if (field && map[field] === undefined) map[field] = idx;
+    });
+  }
+  if (map.name === undefined) {
+    fallbackOrder.forEach((key, idx) => {
+      if (map[key] === undefined) map[key] = idx;
+    });
+  }
+  return { hasHeader, map };
+}
+
+/** تبدیل آرایهٔ خام ردیف‌ها (از اکسل یا CSV) به لیست کالاها بر اساس نگاشت ستون‌ها */
+export function rowsToBulkItems(rows, { hasHeader = true, map = null } = {}) {
+  if (!Array.isArray(rows) || !rows.length) return [];
+  const detected = map ? { hasHeader, map } : detectColumnMap(rows);
+  const body = detected.hasHeader ? rows.slice(1) : rows;
+  const m = detected.map;
+  const pick = (cells, key) => (m[key] !== undefined && m[key] >= 0 ? cells[m[key]] : undefined);
+
+  return body.map((cells) => ({
+    name: cellText(pick(cells, 'name')) || '',
+    sell: cellNum(pick(cells, 'sell')),
+    buy: cellNum(pick(cells, 'buy')),
+    stock: cellNum(pick(cells, 'stock')),
+    min: cellNum(pick(cells, 'min')),
+    unit: cellText(pick(cells, 'unit')),
+    loc: cellText(pick(cells, 'loc')),
   })).filter((p) => p.name);
+}
+
+export function parseRawTable(raw) {
+  const lines = String(raw || '').replace(/^\ufeff/, '').split(/\r?\n/).filter((l) => l.trim());
+  return lines.map(splitRow);
+}
+
+export function parseBulk(raw) {
+  return rowsToBulkItems(parseRawTable(raw));
+}
+
+/* وضعیت ماندگار صفحهٔ ورود گروهی در حافظه تا با تغییر ستون‌ها اطلاعات پاک نشود */
+const bulkState = {
+  cols: readBulkCols(),
+  spaceMode: readSpaceMode(),
+  listRows: [{ name: '', sell: '', buy: '', stock: '', min: '', unit: UNITS[0], loc: '' }],
+  rawRows: [],
+  hasHeader: true,
+  colMap: { name: 0, sell: 1, buy: 2, stock: 3 },
+  sourceLabel: '',
+};
+
+const emptyBulkRow = () => ({ name: '', sell: '', buy: '', stock: '', min: '', unit: UNITS[0], loc: '' });
+
+function commitBulkItems(ctx, items, { merge = true } = {}) {
+  if (!items.length) {
+    toast('کالایی برای ثبت وجود ندارد.', 'red');
+    return null;
+  }
+  const margin = num(ctx.state.settings.autoMargin);
+  let skuSeed = Number(String(nextSku(ctx.state.products)).replace(/[^0-9]/g, ''));
+  let added = 0;
+  let updated = 0;
+
+  ctx.store.batch(() => {
+    items.forEach((p) => {
+      const existing = merge && ctx.state.products.find((x) => normText(x.name) === normText(p.name));
+      const sell = p.sell ?? (existing ? num(existing.sell) : 0);
+      const buy = p.buy ?? (existing ? (num(existing.buy) || buyFromSell(sell, margin)) : buyFromSell(sell, margin));
+      if (existing) {
+        ctx.store.put('product', {
+          ...existing,
+          name: p.name || existing.name,
+          sku: existing.sku || `K-${skuSeed + 1}`,
+          unit: p.unit || existing.unit || UNITS[0],
+          buy,
+          sell,
+          stock: p.stock ?? num(existing.stock),
+          min: p.min ?? num(existing.min),
+          loc: p.loc !== undefined ? p.loc : (existing.loc || ''),
+        });
+        updated += 1;
+      } else {
+        ctx.store.put('product', {
+          name: p.name,
+          sku: `K-${skuSeed + 1}`,
+          unit: p.unit || UNITS[0],
+          buy,
+          sell,
+          stock: p.stock ?? 0,
+          min: p.min ?? 1,
+          loc: p.loc || '',
+        });
+        added += 1;
+      }
+      skuSeed += 1;
+    });
+  });
+
+  return { added, updated };
+}
+
+function bulkListRowHtml(row, idx, activeFields) {
+  const cells = activeFields.map((f) => {
+    const val = row[f.key] ?? '';
+    if (f.isUnit) {
+      return `<div class="bulk-cell" data-col-key="${f.key}">
+        <span class="bulk-mlbl">${esc(f.label)}</span>
+        <select data-field="${f.key}" data-row-idx="${idx}">${UNITS.map((u) => `<option value="${esc(u)}"${u === (val || UNITS[0]) ? ' selected' : ''}>${esc(u)}</option>`).join('')}</select>
+      </div>`;
+    }
+    return `<div class="bulk-cell" data-col-key="${f.key}">
+      <span class="bulk-mlbl">${esc(f.label)}</span>
+      <input data-field="${f.key}" data-row-idx="${idx}" class="${f.numeric ? 'nums' : ''}"${f.numeric ? ' inputmode="decimal"' : ''} value="${esc(val)}" placeholder="${esc(f.placeholder)}" autocomplete="off" />
+    </div>`;
+  }).join('');
+
+  return `<div class="bulk-row" data-list-row="${idx}">
+    <span class="bulk-idx nums">${faNum(idx + 1)}</span>
+    ${cells}
+    <button type="button" class="btn btn-sm btn-icon btn-ghost" data-rm-row="${idx}" title="حذف ردیف" aria-label="حذف ردیف">${icon('close', 16)}</button>
+  </div>`;
 }
 
 export const bulk = {
   title: 'ورود گروهی کالا',
-  subtitle: () => 'فقط نام، قیمت فروش و قیمت خرید — کد کالا خودکار ساخته می‌شود',
-  actions: () => '<button class="btn" data-sample>دانلود فایل نمونه</button>',
+  subtitle: () => 'حالت لیست سریع با کیبورد و اسپیس یا وارد کردن مستقیم فایل اکسل (.xlsx)',
+  actions: () => `
+    <button class="btn" data-sample-xlsx>${icon('download', 16)} نمونه اکسل (.xlsx)</button>
+    <button class="btn" data-sample-csv>نمونه CSV</button>`,
 
   render(ctx) {
+    const mode = ctx.params.mode === 'file' ? 'file' : 'list';
+    const margin = num(ctx.state.settings.autoMargin);
+    const activeFields = BULK_FIELDS.filter((f) => bulkState.cols.includes(f.key));
+
+    const colPicker = `<div class="bulk-toolbar">
+      <div class="bulk-cols" role="group" aria-label="ستون‌های ورودی">
+        <span class="small muted">ستون‌های فعال:</span>
+        ${BULK_FIELDS.map((f) => `
+          <label class="bulk-col-toggle${bulkState.cols.includes(f.key) ? ' is-on' : ''}">
+            <input type="checkbox" data-toggle-col="${f.key}"${bulkState.cols.includes(f.key) ? ' checked' : ''}${f.required ? ' disabled' : ''} />
+            <span>${esc(f.label)}</span>
+          </label>`).join('')}
+      </div>
+    </div>`;
+
+    if (mode === 'list') {
+      const gridCols = `36px ${activeFields.map((f) => (f.key === 'name' ? 'minmax(170px, 2.2fr)' : 'minmax(95px, 1fr)')).join(' ')} 42px`;
+      const validCount = bulkState.listRows.filter((r) => String(r.name || '').trim()).length;
+
+      return `
+        ${tabs([
+          { key: 'list', label: 'حالت لیست سریع (اسپیس)' },
+          { key: 'file', label: 'فایل اکسل (.xlsx) و CSV' },
+        ], mode, 'data-mode')}
+        ${banner(
+          bulkState.spaceMode === 'always'
+            ? 'حالت <b>یک اسپیس در همه خانه‌ها</b> فعال است: با زدن Space یا Enter بلافاصله به خانهٔ بعدی می‌روید و در پایان هر ردیف خودکار سطر تازه ساخته می‌شود.'
+            : `در خانه‌های عددی با <b>یک اسپیس</b> و در «نام کالا» با <b>دوبار اسپیس (یا Enter / Tab)</b> به خانهٔ بعدی بروید؛ در آخر ردیف، سطر بعدی خودکار ساخته می‌شود. اگر قیمت خرید را خالی بگذارید، ${faNum(margin)}٪ کمتر از فروش حساب می‌شود.`,
+          'blue', icon('info', 20),
+        )}
+        <div style="margin-top:var(--sp-4)">
+          ${card({
+            title: 'لیست ثبت سریع کالاها',
+            actions: `
+              <label class="check" style="min-height:0;font-size:.82rem">
+                <input type="checkbox" id="bulk-space-all"${bulkState.spaceMode === 'always' ? ' checked' : ''} />
+                <span>یک اسپیس در همه فیلدها</span>
+              </label>
+              <button type="button" class="btn btn-sm" id="bulk-add-row">${icon('plus', 15)} ردیف جدید</button>`,
+            body: `
+              ${colPicker}
+              <div class="bulk-grid" style="--bulk-cols:${gridCols}">
+                <div class="bulk-head">
+                  <span>#</span>
+                  ${activeFields.map((f) => `<span>${esc(f.label)}</span>`).join('')}
+                  <span></span>
+                </div>
+                <div id="bulk-list-rows">
+                  ${bulkState.listRows.map((r, i) => bulkListRowHtml(r, i, activeFields)).join('')}
+                </div>
+              </div>
+              <div class="cluster" style="margin-top:var(--sp-4)">
+                <label class="check" style="min-height:0"><input type="checkbox" id="bulk-merge" checked /> <span>اگر کالایی با همین نام هست، به‌روز شود</span></label>
+                <div class="push cluster">
+                  <button type="button" class="btn" id="bulk-clear-list">پاک کردن لیست</button>
+                  <button type="button" class="btn btn-primary" id="bulk-save-list">ثبت <span id="bulk-valid-count">${faNum(validCount)}</span> کالا</button>
+                </div>
+              </div>`,
+          })}
+        </div>`;
+    }
+
     return `
-      ${banner(`فقط سه ستون لازم است: <b>نام کالا، قیمت فروش، قیمت خرید</b> (ستون چهارم «موجودی» اختیاری است). اگر قیمت خرید خالی بماند، خودکار ${faNum(num(ctx.state.settings.autoMargin))}٪ کمتر از قیمت فروش محاسبه می‌شود و کد کالا هم خودکار ساخته می‌شود.`, 'blue', icon('download', 20))}
+      ${tabs([
+        { key: 'list', label: 'حالت لیست سریع (اسپیس)' },
+        { key: 'file', label: 'فایل اکسل (.xlsx) و CSV' },
+      ], mode, 'data-mode')}
+      ${banner(`فایل اکسل منظم (<b>.xlsx</b>) یا CSV را مستقیم بارگذاری کنید یا جدول را از اکسل کپی و پیست کنید. ستون‌ها خودکار تشخیص داده می‌شوند و می‌توانید آن‌ها را تنظیم کنید. قیمت خرید خالی = ${faNum(margin)}٪ کمتر از فروش.`, 'blue', icon('download', 20))}
       <div class="grid cols-sidebar" style="margin-top:var(--sp-4)">
         ${card({
-          title: '۱) داده را وارد کنید',
-          body: `<div class="field">
-              <label class="lbl" for="bulk-file">فایل CSV یا اکسل (ذخیره‌شده به صورت CSV)</label>
-              <input type="file" id="bulk-file" accept=".csv,.txt,text/csv,.xlsx,.xls" />
+          title: '۱) فایل اکسل یا متن جدول',
+          body: `
+            <div class="field">
+              <label class="lbl" for="bulk-file">انتخاب فایل اکسل (.xlsx) یا CSV</label>
+              <input type="file" id="bulk-file" accept=".xlsx,.csv,.txt,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv" />
+              <span class="hint">فایل نمونهٔ اکسل را از دکمهٔ بالا بگیرید تا ستون‌ها کاملاً منظم باشند.</span>
             </div>
             <div class="field">
-              <label class="lbl" for="bulk-text">یا جدول را اینجا پیست کنید</label>
-              <textarea id="bulk-text" rows="10" placeholder="دریل بتون‌کن کارتن,4000000,3200000,4"></textarea>
+              <label class="lbl" for="bulk-text">یا سلول‌ها را مستقیم از اکسل کپی و اینجا پیست کنید</label>
+              <textarea id="bulk-text" rows="8" placeholder="دریل بتون‌کن کارتن	4000000	3200000	4"></textarea>
             </div>
             <label class="check"><input type="checkbox" id="bulk-merge" checked /> <span>اگر کالایی با همین نام وجود دارد، به‌روز شود</span></label>
             <div class="cluster" style="margin-top:var(--sp-4)">
-              <button class="btn" id="bulk-preview">پیش‌نمایش</button>
-              <button class="btn btn-primary" id="bulk-apply">ثبت کالاها</button>
+              <button type="button" class="btn" id="bulk-preview">بررسی و پیش‌نمایش</button>
+              <button type="button" class="btn" id="bulk-to-list">انتقال به حالت لیست</button>
+              <button type="button" class="btn btn-primary" id="bulk-apply">ثبت کالاها</button>
             </div>`,
         })}
-        ${card({ title: '۲) پیش‌نمایش', id: 'bulk-preview-box', body: empty('هنوز داده‌ای وارد نشده', 'پس از انتخاب فایل یا پیست، پیش‌نمایش را بزنید.', icon('upload', 28)) })}
+        ${card({ title: '۲) تطبیق ستون‌ها و پیش‌نمایش', id: 'bulk-preview-box', body: empty('هنوز فایلی انتخاب نشده', 'فایل اکسل (.xlsx) انتخاب کنید یا جدول را پیست کنید.', icon('upload', 28)) })}
       </div>`;
   },
 
   mount(root, ctx) {
+    const mode = ctx.params.mode === 'file' ? 'file' : 'list';
+
+    // دکمه‌های مشترک سرصفحه و تب‌ها
+    root.addEventListener('click', (e) => {
+      const m = e.target.closest('[data-mode]');
+      if (m) {
+        ctx.setParams({ mode: m.dataset.mode });
+        return;
+      }
+
+      if (e.target.closest('[data-sample-xlsx]')) {
+        const active = BULK_FIELDS.filter((f) => bulkState.cols.includes(f.key));
+        const sample1 = { name: 'دریل چکشی ۸۰۰ وات', sell: 4200000, buy: 3350000, stock: 5, min: 2, unit: 'عدد', loc: 'قفسه A1' };
+        const sample2 = { name: 'پیچ خودکار ۴۰ میلی', sell: 65000, buy: 48000, stock: 40, min: 10, unit: 'بسته', loc: 'قفسه B3' };
+        const rows = [
+          active.map((f) => f.label),
+          active.map((f) => sample1[f.key]),
+          active.map((f) => sample2[f.key]),
+        ];
+        const bytes = buildXlsx(rows, 'کالاها');
+        download('hesabyar-nemoone-kala.xlsx', bytes, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+        toast('فایل نمونه اکسل (.xlsx) دانلود شد', 'green');
+        return;
+      }
+
+      if (e.target.closest('[data-sample-csv]')) {
+        const active = BULK_FIELDS.filter((f) => bulkState.cols.includes(f.key));
+        const sample1 = { name: 'دریل چکشی ۸۰۰ وات', sell: 4200000, buy: 3350000, stock: 5, min: 2, unit: 'عدد', loc: 'قفسه A1' };
+        const sample2 = { name: 'پیچ خودکار ۴۰ میلی', sell: 65000, buy: 48000, stock: 40, min: 10, unit: 'بسته', loc: 'قفسه B3' };
+        const csv = [
+          active.map((f) => f.label).join(','),
+          active.map((f) => sample1[f.key]).join(','),
+          active.map((f) => sample2[f.key]).join(','),
+        ].join('\n');
+        download('hesabyar-nemoone-kala.csv', csv, 'text/csv;charset=utf-8');
+      }
+    });
+
+    /* -------------------------- منطق حالت لیست سریع -------------------------- */
+    if (mode === 'list') {
+      const rowsHost = $('#bulk-list-rows', root);
+      const countEl = $('#bulk-valid-count', root);
+      const activeFields = () => BULK_FIELDS.filter((f) => bulkState.cols.includes(f.key));
+
+      const syncCount = () => {
+        const n = bulkState.listRows.filter((r) => String(r.name || '').trim()).length;
+        if (countEl) countEl.textContent = faNum(n);
+      };
+
+      const appendRowAndFocus = () => {
+        const idx = bulkState.listRows.length;
+        bulkState.listRows.push(emptyBulkRow());
+        rowsHost.insertAdjacentHTML('beforeend', bulkListRowHtml(bulkState.listRows[idx], idx, activeFields()));
+        const nextRow = $(`[data-list-row="${idx}"]`, rowsHost);
+        const firstInput = $('[data-field]', nextRow);
+        firstInput?.focus();
+      };
+
+      const focusNextCell = (currentEl) => {
+        const controls = $$('[data-field]', rowsHost);
+        const pos = controls.indexOf(currentEl);
+        if (pos >= 0 && pos < controls.length - 1) {
+          controls[pos + 1].focus();
+          if (controls[pos + 1].select) controls[pos + 1].select();
+        } else {
+          appendRowAndFocus();
+        }
+      };
+
+      const focusVertical = (currentEl, delta) => {
+        const rowIdx = Number(currentEl.dataset.rowIdx);
+        const field = currentEl.dataset.field;
+        const targetIdx = rowIdx + delta;
+        if (targetIdx < 0) return;
+        if (targetIdx >= bulkState.listRows.length) {
+          if (delta > 0) appendRowAndFocus();
+          return;
+        }
+        const target = $(`[data-list-row="${targetIdx}"] [data-field="${field}"]`, rowsHost);
+        target?.focus();
+      };
+
+      // ذخیره هم‌زمان تغییرات در bulkState
+      rowsHost.addEventListener('input', (e) => {
+        const el = e.target.closest('[data-field]');
+        if (!el) return;
+        const idx = Number(el.dataset.rowIdx);
+        if (bulkState.listRows[idx]) {
+          bulkState.listRows[idx][el.dataset.field] = el.value;
+          syncCount();
+        }
+      });
+
+      rowsHost.addEventListener('change', (e) => {
+        const el = e.target.closest('[data-field]');
+        if (!el) return;
+        const idx = Number(el.dataset.rowIdx);
+        if (bulkState.listRows[idx]) {
+          bulkState.listRows[idx][el.dataset.field] = el.value;
+          syncCount();
+        }
+      });
+
+      // ناوبری با اسپیس، Enter و کلیدهای جهت‌نما
+      rowsHost.addEventListener('keydown', (e) => {
+        const el = e.target.closest('[data-field]');
+        if (!el) return;
+        const field = el.dataset.field;
+        const meta = BULK_FIELDS.find((f) => f.key === field);
+
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          focusNextCell(el);
+          return;
+        }
+
+        if (e.key === 'ArrowDown' && el.tagName !== 'SELECT') {
+          e.preventDefault();
+          focusVertical(el, 1);
+          return;
+        }
+        if (e.key === 'ArrowUp' && el.tagName !== 'SELECT') {
+          e.preventDefault();
+          focusVertical(el, -1);
+          return;
+        }
+
+        if (e.key === ' ' || e.code === 'Space') {
+          const isNumericOrSelect = !!(meta?.numeric || meta?.isUnit || el.tagName === 'SELECT');
+          if (bulkState.spaceMode === 'always' || isNumericOrSelect) {
+            e.preventDefault();
+            focusNextCell(el);
+            return;
+          }
+          // حالت هوشمند در فیلد متنی (نام کالا / محل):
+          // اگر مقدار خالی است یا با فاصله تمام شده (دوبار اسپیس)، فاصله اضافی حذف و به خانه بعدی می‌رود
+          const val = el.value || '';
+          const atEnd = el.selectionStart === val.length && el.selectionEnd === val.length;
+          if (atEnd && val.trim() && /\s$/.test(val)) {
+            e.preventDefault();
+            el.value = val.trimEnd();
+            const idx = Number(el.dataset.rowIdx);
+            if (bulkState.listRows[idx]) bulkState.listRows[idx][field] = el.value;
+            focusNextCell(el);
+            return;
+          }
+        }
+
+        // حذف ردیف خالی با Backspace روی اولین خانه
+        if (e.key === 'Backspace' && field === 'name' && !el.value && bulkState.listRows.length > 1) {
+          const idx = Number(el.dataset.rowIdx);
+          const row = bulkState.listRows[idx];
+          const isEmpty = !row || (!row.name && !row.sell && !row.buy && !row.stock);
+          if (isEmpty) {
+            e.preventDefault();
+            bulkState.listRows.splice(idx, 1);
+            ctx.refresh();
+          }
+        }
+      });
+
+      // تغییر ستون‌های فعال و حالت اسپیس
+      root.addEventListener('change', (e) => {
+        const colToggle = e.target.closest('[data-toggle-col]');
+        if (colToggle) {
+          const key = colToggle.dataset.toggleCol;
+          if (colToggle.checked) {
+            if (!bulkState.cols.includes(key)) bulkState.cols.push(key);
+          } else if (key !== 'name') {
+            bulkState.cols = bulkState.cols.filter((k) => k !== key);
+          }
+          bulkState.cols = BULK_FIELDS.map((f) => f.key).filter((k) => bulkState.cols.includes(k));
+          writeBulkCols(bulkState.cols);
+          ctx.refresh();
+          return;
+        }
+        if (e.target.id === 'bulk-space-all') {
+          bulkState.spaceMode = e.target.checked ? 'always' : 'smart';
+          writeSpaceMode(bulkState.spaceMode);
+          ctx.refresh();
+        }
+      });
+
+      root.addEventListener('click', (e) => {
+        if (e.target.closest('#bulk-add-row')) {
+          appendRowAndFocus();
+          return;
+        }
+        const rm = e.target.closest('[data-rm-row]');
+        if (rm) {
+          const idx = Number(rm.dataset.rmRow);
+          if (bulkState.listRows.length > 1) bulkState.listRows.splice(idx, 1);
+          else bulkState.listRows[0] = emptyBulkRow();
+          ctx.refresh();
+          return;
+        }
+        if (e.target.closest('#bulk-clear-list')) {
+          bulkState.listRows = [emptyBulkRow()];
+          ctx.refresh();
+          toast('لیست پاک شد');
+          return;
+        }
+        if (e.target.closest('#bulk-save-list')) {
+          const items = bulkState.listRows
+            .map((r) => ({
+              name: cellText(r.name) || '',
+              sell: bulkState.cols.includes('sell') ? cellNum(r.sell) : undefined,
+              buy: bulkState.cols.includes('buy') ? cellNum(r.buy) : undefined,
+              stock: bulkState.cols.includes('stock') ? cellNum(r.stock) : undefined,
+              min: bulkState.cols.includes('min') ? cellNum(r.min) : undefined,
+              unit: bulkState.cols.includes('unit') ? cellText(r.unit) : undefined,
+              loc: bulkState.cols.includes('loc') ? cellText(r.loc) : undefined,
+            }))
+            .filter((p) => p.name);
+          const merge = $('#bulk-merge', root)?.checked !== false;
+          const res = commitBulkItems(ctx, items, { merge });
+          if (res) {
+            bulkState.listRows = [emptyBulkRow()];
+            toast(`${faNum(res.added)} کالای جدید و ${faNum(res.updated)} به‌روزرسانی ثبت شد`, 'green');
+            ctx.go('products');
+          }
+        }
+      });
+
+      // فوکوس خودکار روی آخرین خانهٔ خالی هنگام باز شدن صفحه
+      const firstEmpty = $$('[data-field="name"]', rowsHost).find((el) => !el.value) || $('[data-field]', rowsHost);
+      if (firstEmpty) setTimeout(() => firstEmpty.focus(), 40);
+      return;
+    }
+
+    /* ---------------------- منطق فایل اکسل (.xlsx) و CSV ---------------------- */
     const textEl = () => $('#bulk-text', root);
+    const previewBox = () => $('#bulk-preview-box .card-body', root);
+
+    const renderFilePreview = () => {
+      const box = previewBox();
+      if (!box) return [];
+      const rows = bulkState.rawRows;
+      if (!rows.length) {
+        box.innerHTML = empty('داده‌ای شناسایی نشد', 'فایل اکسل (.xlsx) انتخاب کنید یا جدول را پیست کنید.', icon('upload', 28));
+        return [];
+      }
+
+      const colCount = Math.max(...rows.slice(0, 10).map((r) => r.length), 1);
+      const headerRow = rows[0] || [];
+      const colOptions = [
+        { v: '-1', t: '— نادیده بگیر —' },
+        ...Array.from({ length: colCount }, (_, i) => ({
+          v: String(i),
+          t: `ستون ${faNum(i + 1)}${bulkState.hasHeader && headerRow[i] ? ` (${headerRow[i]})` : ''}`,
+        })),
+      ];
+
+      const mappingHtml = `
+        <div class="bulk-map-box">
+          <div class="cluster" style="margin-bottom:var(--sp-2)">
+            <span class="small muted">${bulkState.sourceLabel ? `منبع: <b>${esc(bulkState.sourceLabel)}</b> — ` : ''}${faNum(rows.length)} سطر خوانده شد</span>
+            <label class="check push" style="min-height:0;font-size:.82rem">
+              <input type="checkbox" id="bulk-has-header"${bulkState.hasHeader ? ' checked' : ''} />
+              <span>سطر اول عنوان ستون‌هاست</span>
+            </label>
+          </div>
+          <div class="form-grid">
+            ${BULK_FIELDS.map((f) => select(
+              `map_${f.key}`, f.label, colOptions,
+              bulkState.colMap[f.key] !== undefined ? String(bulkState.colMap[f.key]) : '-1',
+            )).join('')}
+          </div>
+        </div>`;
+
+      const items = rowsToBulkItems(rows, { hasHeader: bulkState.hasHeader, map: bulkState.colMap });
+      const margin = num(ctx.state.settings.autoMargin);
+
+      box.innerHTML = mappingHtml + (items.length
+        ? `<p class="small muted" style="margin:var(--sp-3) 0 var(--sp-2)"><b>${faNum(items.length)} کالا</b> آمادهٔ ثبت است${items.length > 50 ? ' (نمایش ۵۰ ردیف اول)' : ''}:</p>`
+          + table([
+            { key: 'name', label: 'کالا' },
+            { key: 'sell', label: 'فروش', num: true },
+            { key: 'buy', label: 'خرید', num: true },
+            { key: 'stock', label: 'موجودی', num: true },
+            ...(bulkState.colMap.unit >= 0 ? [{ key: 'unit', label: 'واحد' }] : []),
+            ...(bulkState.colMap.loc >= 0 ? [{ key: 'loc', label: 'محل' }] : []),
+          ], items.slice(0, 50).map((p) => ({
+            name: esc(p.name),
+            sell: money(p.sell ?? 0),
+            buy: money(p.buy ?? buyFromSell(p.sell ?? 0, margin)),
+            stock: faNum(p.stock ?? 0),
+            unit: esc(p.unit || UNITS[0]),
+            loc: esc(p.loc || '—'),
+          })))
+        : empty('کالایی شناسایی نشد', 'نگاشت ستون «نام کالا» را بررسی کنید.', icon('upload', 28)));
+
+      return items;
+    };
+
+    const loadRows = (rows, label) => {
+      bulkState.rawRows = rows;
+      bulkState.sourceLabel = label;
+      const detected = detectColumnMap(rows, bulkState.cols);
+      bulkState.hasHeader = detected.hasHeader;
+      bulkState.colMap = detected.map;
+      return renderFilePreview();
+    };
 
     $('#bulk-file', root).addEventListener('change', async (e) => {
       const file = e.target.files?.[0];
       if (!file) return;
-      // xlsx درواقع یک zip است و متن خوانا ندارد
-      const head = new Uint8Array(await file.slice(0, 4).arrayBuffer());
-      if ((head[0] === 0x50 && head[1] === 0x4b) || /\.(xlsx|xls)$/i.test(file.name)) {
-        toast('فایل اکسل مستقیم خوانده نمیشود. در اکسل Save As – CSV UTF-8 بگیرید یا سلولها را کپی و در کادر پیست کنید.', 'red');
-        e.target.value = '';
-        return;
+      try {
+        const buf = await file.arrayBuffer();
+        const head = new Uint8Array(buf.slice(0, 4));
+        const isZip = head[0] === 0x50 && head[1] === 0x4b;
+        if (/\.xls$/i.test(file.name) && !isZip) {
+          toast('فرمت قدیمی .xls پشتیبانی نمی‌شود؛ فایل را در اکسل با فرمت .xlsx یا CSV ذخیره کنید.', 'red');
+          e.target.value = '';
+          return;
+        }
+        if (isZip || /\.xlsx$/i.test(file.name)) {
+          const rows = await parseXlsx(buf);
+          const items = loadRows(rows, file.name);
+          toast(`فایل اکسل خوانده شد (${faNum(items.length)} کالا)`, 'green');
+        } else {
+          const txt = new TextDecoder('utf-8').decode(buf).replace(/^\ufeff/, '');
+          textEl().value = txt;
+          const items = loadRows(parseRawTable(txt), file.name);
+          toast(`فایل خوانده شد (${faNum(items.length)} کالا)`, 'green');
+        }
+      } catch (err) {
+        toast(err?.message || 'خواندن فایل ممکن نشد.', 'red');
       }
-      textEl().value = (await file.text()).replace(/^\ufeff/, '');
-      toast('فایل خوانده شد؛ پیش‌نمایش را بزنید.');
     });
 
-    const preview = () => {
-      const items = parseBulk(textEl().value);
-      const box = $('#bulk-preview-box .card-body', root);
-      box.innerHTML = items.length
-        ? table([
-          { key: 'name', label: 'کالا' },
-          { key: 'sell', label: 'فروش', num: true },
-          { key: 'buy', label: 'خرید', num: true },
-          { key: 'stock', label: 'موجودی', num: true },
-        ], items.map((p) => ({
-          name: esc(p.name),
-          sell: money(p.sell ?? 0),
-          buy: money(p.buy ?? buyFromSell(p.sell ?? 0, ctx.state.settings.autoMargin)),
-          stock: faNum(p.stock ?? 0),
-        })))
-        : empty('داده‌ای شناسایی نشد', 'قالب ستون‌ها را بررسی کنید.', icon('upload', 28));
-      return items;
-    };
+    // تغییر نگاشت ستون‌ها یا تیک سطر عنوان
+    root.addEventListener('change', (e) => {
+      if (e.target.id === 'bulk-has-header') {
+        bulkState.hasHeader = e.target.checked;
+        renderFilePreview();
+        return;
+      }
+      if (e.target.name && e.target.name.startsWith('map_')) {
+        const key = e.target.name.slice(4);
+        const val = Number(e.target.value);
+        if (val < 0) delete bulkState.colMap[key];
+        else bulkState.colMap[key] = val;
+        renderFilePreview();
+      }
+    });
 
     root.addEventListener('click', (e) => {
-      if (e.target.closest('#bulk-preview')) { preview(); return; }
-
-      if (e.target.closest('#bulk-apply')) {
-        const items = preview();
-        if (!items.length) { toast('داده‌ای برای ثبت نیست.', 'red'); return; }
-        const merge = $('#bulk-merge', root).checked;
-        const margin = num(ctx.state.settings.autoMargin);
-        let skuSeed = Number(String(nextSku(ctx.state.products)).replace(/[^0-9]/g, ''));
-        let added = 0;
-        let updated = 0;
-        items.forEach((p) => {
-          const existing = merge && ctx.state.products.find((x) => normText(x.name) === normText(p.name));
-          const sell = p.sell ?? (existing ? num(existing.sell) : 0);
-          const buy = p.buy ?? (existing ? (num(existing.buy) || buyFromSell(sell, margin)) : buyFromSell(sell, margin));
-          if (existing) {
-            // فقط فیلدهای پرشده بازنویسی می‌شوند تا اطلاعات قبلی پاک نشود
-            ctx.store.put('product', {
-              ...existing,
-              name: p.name || existing.name,
-              sku: existing.sku || `K-${skuSeed + 1}`,
-              buy,
-              sell,
-              stock: p.stock ?? num(existing.stock),
-            });
-            updated += 1;
-          } else {
-            ctx.store.put('product', {
-              name: p.name,
-              sku: `K-${skuSeed + 1}`,
-              unit: UNITS[0],
-              buy,
-              sell,
-              stock: p.stock ?? 0,
-              min: 1,
-              loc: '',
-            });
-            added += 1;
-          }
-          skuSeed += 1;
-        });
-        toast(`${faNum(added)} کالای جدید و ${faNum(updated)} به‌روزرسانی ثبت شد`, 'green');
-        textEl().value = '';
-        ctx.go('products');
+      if (e.target.closest('#bulk-preview')) {
+        const txt = textEl().value.trim();
+        if (txt) loadRows(parseRawTable(txt), 'جدول پیست‌شده');
+        else renderFilePreview();
         return;
       }
 
-      if (e.target.closest('[data-sample]')) {
-        // سطرها با خط جدید واقعی جدا می‌شوند، نه متن «\n»
-        download('hesabyar-nemoone-kala.csv',
-          [BULK_HEADER,
-            'دریل بتون‌کن کارتن,4000000,3200000,4',
-            'پیچ خودکار ۴۰میلی,60000,45000,30'].join('\n'),
-          'text/csv;charset=utf-8');
+      if (e.target.closest('#bulk-to-list')) {
+        const txt = textEl().value.trim();
+        const items = txt && !bulkState.rawRows.length
+          ? loadRows(parseRawTable(txt), 'جدول پیست‌شده')
+          : rowsToBulkItems(bulkState.rawRows, { hasHeader: bulkState.hasHeader, map: bulkState.colMap });
+        if (!items.length) { toast('داده‌ای برای انتقال به لیست وجود ندارد.', 'red'); return; }
+        bulkState.listRows = items.map((p) => ({
+          name: p.name || '',
+          sell: p.sell ?? '',
+          buy: p.buy ?? '',
+          stock: p.stock ?? '',
+          min: p.min ?? '',
+          unit: p.unit || UNITS[0],
+          loc: p.loc || '',
+        }));
+        toast(`${faNum(items.length)} کالا به حالت لیست منتقل شد`, 'green');
+        ctx.setParams({ mode: 'list' });
+        return;
+      }
+
+      if (e.target.closest('#bulk-apply')) {
+        const txt = textEl().value.trim();
+        const items = txt && !bulkState.rawRows.length
+          ? loadRows(parseRawTable(txt), 'جدول پیست‌شده')
+          : rowsToBulkItems(bulkState.rawRows, { hasHeader: bulkState.hasHeader, map: bulkState.colMap });
+        const merge = $('#bulk-merge', root)?.checked !== false;
+        const res = commitBulkItems(ctx, items, { merge });
+        if (res) {
+          bulkState.rawRows = [];
+          bulkState.sourceLabel = '';
+          textEl().value = '';
+          toast(`${faNum(res.added)} کالای جدید و ${faNum(res.updated)} به‌روزرسانی ثبت شد`, 'green');
+          ctx.go('products');
+        }
       }
     });
+
+    if (bulkState.rawRows.length) renderFilePreview();
   },
 };
 
 export const bulkHeader = BULK_HEADER;
-void monthKey;
-void productName;

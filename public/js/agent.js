@@ -13,13 +13,15 @@
 
 import { auth, store } from './data.js';
 import {
-  ACCOUNT_TYPES, CHEQUE_KINDS, CHEQUE_STATUS, CONTACT_ROLES, DOC_TYPES,
-  EXPENSE_CATS, INCOME_CATS, INVOICE_KINDS, PAY_METHODS, UNITS,
-  accountBalance, cashTotal, chequesDueSoon, currentMonthKey, invoiceBalance,
-  invoicePaid, invoiceProfit, invoiceStatus, invoiceSubtotal, invoiceTax,
-  invoiceTotal, isoPlusDays, isoToJalali, jalaliToIso, lastMonthKeys, lowStock,
-  monthExpense, monthIncome, monthKey, monthKeyLabel, monthSalesProfit, normText,
-  num, openCheques, payable, receivable, roundTo, stockValue, todayIso,
+  ACCOUNT_TYPES, CAT_COLLECT, CAT_PAY_DEBT, CAT_PURCHASE, CAT_PURCHASE_RETURN,
+  CAT_SALE, CAT_SALE_RETURN, CHEQUE_KINDS, CHEQUE_STATUS, CONTACT_ROLES, DOC_TYPES,
+  EXPENSE_CATS, INCOME_CATS, INVOICE_KINDS, PAY_METHODS, SALES_SIGN, UNITS,
+  accountBalance, cashTotal, chequesDueSoon, contactBalance, currentMonthKey,
+  dayExpense, dayIncome, daySales, invoiceBalance, invoicePaid, invoiceProfit,
+  invoiceStatus, invoiceSubtotal, invoiceTax, invoiceTotal, isLedgerExpense,
+  isLedgerIncome, isoPlusDays, isoToJalali, jalaliToIso, lastMonthKeys, lowStock,
+  monthExpense, monthIncome, monthKey, monthKeyLabel, monthSalesProfit, monthTxns,
+  normText, num, openCheques, payable, receivable, roundTo, stockValue, todayIso,
 } from './core.js';
 
 /* ========================== ابزارهای کمکی ========================== */
@@ -213,23 +215,11 @@ export const TOOLS = {
         list = list.map((c) => ({ c, s: Math.max(score(query, c.name), score(query, c.phone)) }))
           .filter((x) => x.s > 0).sort((a, b) => b.s - a.s).map((x) => x.c);
       }
-      const balanceOf = (id) => {
-        const invs = s.invoices.filter((i) => i.contactId === id);
-        let owes = 0;
-        for (const inv of invs) {
-          const bal = invoiceBalance(inv, s.txns);
-          if (inv.kind === 'فروش') owes += bal;
-          else if (inv.kind === 'خرید') owes -= bal;
-          else if (inv.kind === 'مرجوعی فروش') owes -= bal;
-          else owes += bal;
-        }
-        return owes;
-      };
       return {
         total: list.length,
         contacts: list.slice(0, Math.min(num(limit) || 25, 60)).map((c) => clean({
           name: c.name, role: c.role, phone: c.phone, address: c.address,
-          netOwesUs: balanceOf(c.id), note: c.note,
+          netOwesUs: contactBalance(s, c.id), note: c.note,
         })),
       };
     },
@@ -297,11 +287,10 @@ export const TOOLS = {
       if (cat) list = list.filter((t) => score(cat, t.cat) >= 60);
       if (query) list = list.filter((t) => score(query, `${t.note || ''} ${t.cat || ''} ${contactName(t.contactId)}`) > 0);
       list.sort((a, b) => String(b.date).localeCompare(String(a.date)));
-      const sumBy = (kind) => list.filter((t) => t.type === kind).reduce((a, t) => a + num(t.amount), 0);
       return {
         total: list.length,
-        incomeSum: sumBy('درآمد'),
-        expenseSum: sumBy('هزینه'),
+        incomeSum: list.filter(isLedgerIncome).reduce((a, t) => a + num(t.amount), 0),
+        expenseSum: list.filter(isLedgerExpense).reduce((a, t) => a + num(t.amount), 0),
         transactions: list.slice(0, Math.min(num(limit) || 25, 60)).map(txnBrief),
       };
     },
@@ -397,23 +386,27 @@ export const TOOLS = {
       const key = month ? toMonthKey(month) : '';
       const rows = new Map();
       for (const inv of s.invoices) {
-        if (inv.kind !== 'فروش') continue;
+        const sign = SALES_SIGN[inv.kind];
+        if (!sign) continue;
         if (key && monthKey(inv.date) !== key) continue;
         for (const it of inv.items || []) {
           const name = it.desc || 'بدون نام';
           const row = rows.get(name) || { name, qty: 0, amount: 0, profit: 0 };
           const line = Math.max(0, num(it.qty) * num(it.price) - num(it.discount));
           const cost = num(it.cost || s.products.find((p) => p.id === it.productId)?.buy) * num(it.qty);
-          row.qty += num(it.qty);
-          row.amount += line;
-          row.profit += line - cost;
+          row.qty += sign * num(it.qty);
+          row.amount += sign * line;
+          row.profit += sign * (line - cost);
           rows.set(name, row);
         }
       }
       const sortKey = by === 'تعداد' ? 'qty' : by === 'سود' ? 'profit' : 'amount';
       return {
         month: key || 'همه دوره‌ها',
-        products: [...rows.values()].sort((a, b) => b[sortKey] - a[sortKey]).slice(0, Math.min(num(limit) || 10, 30)),
+        products: [...rows.values()]
+          .filter((r) => r.qty > 0 || r.amount > 0)
+          .sort((a, b) => b[sortKey] - a[sortKey])
+          .slice(0, Math.min(num(limit) || 10, 30)),
       };
     },
   },
@@ -424,8 +417,8 @@ export const TOOLS = {
     run: ({ month }) => {
       const key = toMonthKey(month);
       const s = state();
-      const spentOf = (cat) => s.txns
-        .filter((t) => t.type === 'هزینه' && t.cat === cat && monthKey(t.date) === key)
+      const spentOf = (cat) => monthTxns(s, key)
+        .filter((t) => isLedgerExpense(t) && t.cat === cat)
         .reduce((a, t) => a + num(t.amount), 0);
       return {
         month: key,
@@ -544,12 +537,14 @@ export const TOOLS = {
       if (!items.length) return { error: 'فهرست کالا خالی است.' };
       if (items.length > 300) return { error: 'حداکثر ۳۰۰ کالا در هر بار.' };
       let created = 0; let updated = 0;
-      for (const it of items) {
-        if (!it || !it.name) continue;
-        const res = TOOLS.save_product.run(it);
-        if (res.action === 'created') created += 1;
-        else if (res.action === 'updated') updated += 1;
-      }
+      store.batch(() => {
+        for (const it of items) {
+          if (!it || !it.name) continue;
+          const res = TOOLS.save_product.run(it);
+          if (res.action === 'created') created += 1;
+          else if (res.action === 'updated') updated += 1;
+        }
+      });
       return { ok: true, created, updated };
     },
   },
@@ -581,12 +576,14 @@ export const TOOLS = {
       const step = num(a.roundStep) || 1000;
       const target = a.target || 'فروش';
       const targets = pickProductsForBump(a);
-      for (const p of targets) {
-        const patch = { ...p };
-        if (target === 'فروش' || target === 'هر دو') patch.sell = roundTo(num(p.sell) * (1 + percent / 100), step);
-        if (target === 'خرید' || target === 'هر دو') patch.buy = roundTo(num(p.buy) * (1 + percent / 100), step);
-        store.put('product', patch);
-      }
+      store.batch(() => {
+        for (const p of targets) {
+          const patch = { ...p };
+          if (target === 'فروش' || target === 'هر دو') patch.sell = roundTo(num(p.sell) * (1 + percent / 100), step);
+          if (target === 'خرید' || target === 'هر دو') patch.buy = roundTo(num(p.buy) * (1 + percent / 100), step);
+          store.put('product', patch);
+        }
+      });
       return { ok: true, changed: targets.length, percent, target };
     },
   },
@@ -630,7 +627,7 @@ export const TOOLS = {
     },
     preview: (a) => ({
       title: findContact(a.name) ? `ویرایش طرف حساب: ${a.name}` : `طرف حساب جدید: ${a.name}`,
-      lines: [a.role ? `نقش: ${a.role}` : '', a.phone ? `��ماس: ${a.phone}` : '', a.address ? `نشانی: ${a.address}` : ''].filter(Boolean),
+      lines: [a.role ? `نقش: ${a.role}` : '', a.phone ? `تماس: ${a.phone}` : '', a.address ? `نشانی: ${a.address}` : ''].filter(Boolean),
     }),
     run: (a) => {
       if (!a.name) return { error: 'نام طرف حساب لازم است.' };
@@ -726,56 +723,91 @@ export const TOOLS = {
       const isPurchase = draft.kind === 'خرید';
       const addToProducts = a.addToProducts !== undefined ? !!a.addToProducts : !!settings.addNewFromPurchase;
 
-      // فاکتور خرید: افزودن/به‌روزرسانی کالا و افزودن موجودی
-      if (isPurchase && addToProducts) {
-        const markup = num(settings.buyMarkup) || 25;
-        for (const it of draft.items) {
-          const existing = findProduct(it.desc);
-          if (existing) {
-            store.put('product', {
-              ...existing,
-              buy: it.price || num(existing.buy),
-              sell: num(existing.sell) || roundTo(it.price * (1 + markup / 100)),
-              stock: num(existing.stock) + num(it.qty),
-            });
-          } else {
-            store.put('product', {
-              name: it.desc, sku: nextSku(), unit: UNITS[0], loc: '',
-              buy: it.price, sell: roundTo(it.price * (1 + markup / 100)), stock: num(it.qty), min: 1,
-            });
+      let saved;
+      store.batch(() => {
+        // فاکتور خرید: افزودن/به‌روزرسانی کالا و افزودن موجودی
+        if (isPurchase && addToProducts) {
+          const markup = num(settings.buyMarkup) || 25;
+          for (const it of draft.items) {
+            const existing = findProduct(it.desc);
+            if (existing) {
+              store.put('product', {
+                ...existing,
+                buy: it.price || num(existing.buy),
+                sell: num(existing.sell) || roundTo(it.price * (1 + markup / 100)),
+                stock: num(existing.stock) + num(it.qty),
+              });
+            } else {
+              store.put('product', {
+                name: it.desc, sku: nextSku(), unit: UNITS[0], loc: '',
+                buy: it.price, sell: roundTo(it.price * (1 + markup / 100)), stock: num(it.qty), min: 1,
+              });
+            }
+          }
+        } else {
+          // اعمال اثر موجودی برای همه انواع فاکتور (فروش، خرید، مرجوعی فروش، مرجوعی خرید)
+          const stockSign = { 'فروش': -1, 'مرجوعی فروش': 1, 'خرید': 1, 'مرجوعی خرید': -1 }[draft.kind] || 0;
+          if (stockSign) {
+            for (const it of draft.items) {
+              const product = (it.productId ? s.products.find((p) => p.id === it.productId) : null) || findProduct(it.desc);
+              if (product) store.put('product', { ...product, stock: num(product.stock) + stockSign * num(it.qty) });
+            }
           }
         }
-      }
 
-      // فروش موجودی را کم می‌کند، مرجوعی فروش برمی‌گرداند
-      if (draft.kind === 'فروش' || draft.kind === 'مرجوعی فروش') {
-        const sign = draft.kind === 'فروش' ? -1 : 1;
-        for (const it of draft.items) {
-          const product = it.productId ? s.products.find((p) => p.id === it.productId) : null;
-          if (product) store.put('product', { ...product, stock: num(product.stock) + sign * num(it.qty) });
-        }
-      }
-
-      const saved = store.put('invoice', {
-        no: draft.no, kind: draft.kind, date: draft.date, due: draft.due,
-        contactId: draft.contactId, discount: draft.discount, taxRate: draft.taxRate,
-        openingPaid: 0, items: draft.items, note: draft.note,
-      });
-
-      if (draft.paidNow > 0) {
-        const isExpense = draft.kind === 'خرید' || draft.kind === 'مرجوعی فروش';
-        store.put('txn', {
-          date: draft.date,
-          type: isExpense ? 'هزینه' : 'درآمد',
-          cat: isPurchase ? 'خرید کالا' : 'فروش کالا',
-          amount: draft.paidNow,
-          accountId: draft.accountId,
-          contactId: draft.contactId,
-          method: draft.payMethod,
-          note: `فاکتور #${saved.no}`,
-          invoiceId: saved.id,
+        saved = store.put('invoice', {
+          no: draft.no, kind: draft.kind, date: draft.date, due: draft.due,
+          contactId: draft.contactId, discount: draft.discount, taxRate: draft.taxRate,
+          openingPaid: 0, items: draft.items, note: draft.note,
         });
-      }
+
+        const total = invoiceTotal(saved);
+        const isExpense = draft.kind === 'خرید' || draft.kind === 'مرجوعی فروش';
+        const cat = {
+          'فروش': CAT_SALE, 'خرید': CAT_PURCHASE,
+          'مرجوعی فروش': CAT_SALE_RETURN, 'مرجوعی خرید': CAT_PURCHASE_RETURN,
+        }[draft.kind] || CAT_SALE;
+        const paid = draft.payMethod === 'اعتباری' ? 0 : Math.min(total, draft.paidNow);
+
+        if (draft.payMethod === 'چک' && paid > 0) {
+          store.put('cheque', {
+            kind: isExpense ? CHEQUE_KINDS[1] : CHEQUE_KINDS[0],
+            no: '', bank: '', amount: paid, due: draft.due || draft.date,
+            contactId: draft.contactId, status: 'در جریان',
+            note: `فاکتور #${saved.no}`, invoiceId: saved.id,
+          });
+        } else if (draft.payMethod !== 'اعتباری' && paid > 0) {
+          store.put('txn', {
+            date: draft.date,
+            type: isExpense ? 'هزینه' : 'درآمد',
+            cat,
+            amount: paid,
+            accountId: draft.accountId,
+            contactId: draft.contactId,
+            method: draft.payMethod,
+            note: `فاکتور #${saved.no}`,
+            invoiceId: saved.id,
+          });
+        }
+
+        // ثبت خودکار بخش دریافت‌نشده (نسیه/چک) در دفتر درآمد و هزینه (هماهنگ با views-sales)
+        const cashPart = draft.payMethod === 'چک' || draft.payMethod === 'اعتباری' ? 0 : paid;
+        const accrualAmt = total - cashPart;
+        if (accrualAmt > 0) {
+          store.put('txn', {
+            date: draft.date,
+            type: isExpense ? 'هزینه' : 'درآمد',
+            cat,
+            amount: accrualAmt,
+            accountId: '',
+            contactId: draft.contactId,
+            method: draft.payMethod === 'چک' ? 'چک' : 'اعتباری',
+            note: `${saved.kind} #${saved.no} — ثبت خودکار (دریافت‌نشده)`,
+            invoiceId: saved.id,
+            accrual: true,
+          });
+        }
+      });
 
       return { ok: true, invoice: invoiceBrief(store.find('invoice', saved.id) || saved), warnings: draft.warnings };
     },
@@ -816,13 +848,15 @@ export const TOOLS = {
       store.put('txn', {
         date: toIso(a.date),
         type: isExpense ? 'هزینه' : 'درآمد',
-        cat: inv.kind === 'خرید' ? 'خرید کالا' : 'فروش کالا',
+        cat: isExpense ? CAT_PAY_DEBT : CAT_COLLECT,
         amount,
         accountId: acc?.id || '',
         contactId: inv.contactId || '',
         method: a.method || PAY_METHODS[0],
-        note: `فاکتور #${inv.no}`,
+        note: `تسویه فاکتور #${inv.no}`,
         invoiceId: inv.id,
+        // چون اصل فاکتور در دفتر درآمد/هزینه ثبت شده، پرداخت بعدی تسویه است تا دوباره‌شماری نشود
+        settle: true,
       });
       const fresh = store.find('invoice', inv.id) || inv;
       return { ok: true, invoice: invoiceBrief(fresh) };
@@ -1040,7 +1074,13 @@ export const TOOLS = {
     run: (a) => {
       const found = resolveForDelete(a.kind, a.identifier);
       if (!found) return { error: 'رکورد پیدا نشد.' };
-      store.remove(found.type, found.id);
+      store.batch(() => {
+        if (found.type === 'invoice') {
+          state().txns.filter((t) => t.invoiceId === found.id && t.accrual)
+            .forEach((t) => store.remove('txn', t.id));
+        }
+        store.remove(found.type, found.id);
+      });
       return { ok: true, deleted: found.label };
     },
   },
@@ -1083,19 +1123,15 @@ export const TOOLS = {
     },
     run: ({ side, limit }) => {
       const s = state();
-      const map = new Map();
-      for (const inv of s.invoices) {
-        const bal = invoiceBalance(inv, s.txns);
-        if (!bal) continue;
-        const key = inv.contactId || '_';
-        const row = map.get(key) || { contact: contactName(inv.contactId) || 'متفرقه', receivable: 0, payable: 0 };
-        if (inv.kind === 'فروش') row.receivable += bal;
-        else if (inv.kind === 'مرجوعی فروش') row.receivable -= bal;
-        else if (inv.kind === 'خرید') row.payable += bal;
-        else if (inv.kind === 'مرجوعی خرید') row.payable -= bal;
-        map.set(key, row);
-      }
-      let rows = [...map.values()].filter((r) => r.receivable || r.payable);
+      let rows = s.contacts.map((c) => {
+        const net = contactBalance(s, c.id);
+        return {
+          contact: c.name,
+          receivable: net > 0 ? net : 0,
+          payable: net < 0 ? -net : 0,
+          netBalance: net,
+        };
+      }).filter((r) => r.receivable || r.payable);
       if (side === 'بدهکار') rows = rows.filter((r) => r.receivable > 0);
       if (side === 'بستانکار') rows = rows.filter((r) => r.payable > 0);
       rows.sort((a, b) => (b.receivable + b.payable) - (a.receivable + a.payable));
@@ -1122,23 +1158,15 @@ export const TOOLS = {
       const invoices = s.invoices.filter((i) => i.contactId === c.id).sort(newest);
       const payments = s.txns.filter((t) => t.contactId === c.id).sort(newest);
       const cheques = s.cheques.filter((x) => x.contactId === c.id);
-      let rec = 0;
-      let pay = 0;
-      for (const inv of invoices) {
-        const bal = invoiceBalance(inv, s.txns);
-        if (inv.kind === 'فروش') rec += bal;
-        else if (inv.kind === 'مرجوعی فروش') rec -= bal;
-        else if (inv.kind === 'خرید') pay += bal;
-        else if (inv.kind === 'مرجوعی خرید') pay -= bal;
-      }
+      const net = contactBalance(s, c.id);
       return {
         contact: c.name,
         role: c.role,
         phone: c.phone,
         invoiceCount: invoices.length,
-        receivable: rec,
-        payable: pay,
-        netBalance: rec - pay,
+        receivable: net > 0 ? net : 0,
+        payable: net < 0 ? -net : 0,
+        netBalance: net,
         invoices: invoices.slice(0, cap).map(invoiceBrief),
         payments: payments.slice(0, cap).map(txnBrief),
         cheques: cheques.map(chequeBrief),
@@ -1152,22 +1180,29 @@ export const TOOLS = {
     run: ({ month }) => {
       const s = state();
       const key = toMonthKey(month);
-      const sales = s.invoices.filter((i) => i.kind === 'فروش' && monthKey(i.date) === key);
+      const sales = s.invoices.filter((i) => SALES_SIGN[i.kind] && monthKey(i.date) === key);
       const purchases = s.invoices.filter((i) => i.kind === 'خرید' && monthKey(i.date) === key);
-      const totalOf = (arr) => arr.reduce((acc, inv) => acc + invoiceTotal(inv), 0);
+      const salesTotal = sales.reduce((acc, inv) => acc + SALES_SIGN[inv.kind] * invoiceTotal(inv), 0);
+      const purchaseTotal = purchases.reduce((acc, inv) => acc + invoiceTotal(inv), 0);
       const grossProfit = monthSalesProfit(s, key);
       const income = monthIncome(s, key);
       const expense = monthExpense(s, key);
+      // هزینه‌های عملیاتی (بدون خرید کالا و برگشت از فروش تا بهای تمام‌شده دو بار کم نشود)
+      const operatingExpense = monthTxns(s, key)
+        .filter((t) => isLedgerExpense(t) && t.cat !== CAT_PURCHASE && t.cat !== CAT_SALE_RETURN)
+        .reduce((acc, t) => acc + num(t.amount), 0);
       return {
         month: monthKeyLabel(key),
-        invoiceCount: sales.length,
-        salesTotal: totalOf(sales),
-        purchaseTotal: totalOf(purchases),
+        invoiceCount: sales.filter((i) => i.kind === 'فروش').length,
+        returnsCount: sales.filter((i) => i.kind === 'مرجوعی فروش').length,
+        salesTotal,
+        purchaseTotal,
         grossProfit,
         income,
         expense,
+        operatingExpense,
         netCash: income - expense,
-        netProfit: grossProfit - expense,
+        netProfit: grossProfit - operatingExpense,
       };
     },
   },
@@ -1199,17 +1234,17 @@ export const TOOLS = {
     run: () => {
       const s = state();
       const today = todayIso();
-      const invs = s.invoices.filter((i) => i.date === today);
-      const txns = s.txns.filter((t) => t.date === today);
-      const totalOf = (arr) => arr.reduce((acc, inv) => acc + invoiceTotal(inv), 0);
-      const sumOf = (arr) => arr.reduce((acc, t) => acc + num(t.amount), 0);
+      const ds = daySales(s, today);
+      const purchases = s.invoices.filter((i) => i.date === today && i.kind === 'خرید');
       return {
         date: isoToJalali(today),
-        salesCount: invs.filter((i) => i.kind === 'فروش').length,
-        salesTotal: totalOf(invs.filter((i) => i.kind === 'فروش')),
-        purchaseTotal: totalOf(invs.filter((i) => i.kind === 'خرید')),
-        incomeToday: sumOf(txns.filter((t) => t.type === 'درآمد')),
-        expenseToday: sumOf(txns.filter((t) => t.type === 'هزینه')),
+        salesCount: ds.count,
+        returnsCount: ds.returns,
+        salesTotal: ds.total,
+        salesProfit: ds.profit,
+        purchaseTotal: purchases.reduce((acc, inv) => acc + invoiceTotal(inv), 0),
+        incomeToday: dayIncome(s, today),
+        expenseToday: dayExpense(s, today),
         cash: cashTotal(s),
         receivable: receivable(s),
         payable: payable(s),
@@ -1249,13 +1284,15 @@ export const TOOLS = {
       if (!items.length) return { error: 'فهرست کالا خالی است.' };
       const updated = [];
       const notFound = [];
-      for (const it of items) {
-        const p = findProduct(it && it.product);
-        if (!p) { notFound.push(it && it.product); continue; }
-        const next = it.stock !== undefined ? num(it.stock) : num(p.stock) + num(it.delta);
-        store.put('product', { ...p, stock: next });
-        updated.push({ name: p.name, stock: next });
-      }
+      store.batch(() => {
+        for (const it of items) {
+          const p = findProduct(it && it.product);
+          if (!p) { notFound.push(it && it.product); continue; }
+          const next = it.stock !== undefined ? num(it.stock) : num(p.stock) + num(it.delta);
+          store.put('product', { ...p, stock: next });
+          updated.push({ name: p.name, stock: next });
+        }
+      });
       return { ok: true, updatedCount: updated.length, products: updated, notFound };
     },
   },
@@ -1573,6 +1610,6 @@ export const SAMPLE_PROMPTS = [
   'گزارش انبار را بده',
   '۱۰ عدد پیچ خودکار ۴۰ فروختم، فاکتور بزن',
   '۲۰۰ هزار تومان هزینه حمل و نقل ثبت کن',
-  'قیمت فروش همه کالاهای دسته پیچ و مهره را ۱۰ درصد زیاد کن',
+  'قیمت فروش همه کالاهای پیچ و مهره را ۱۰ درصد زیاد کن',
   'فروش این ماه را با ماه قبل مقایسه کن',
 ];

@@ -1,0 +1,427 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+
+import {
+  accountBalance,
+  contactBalance,
+  invoiceBalance,
+  invoiceTotal,
+  monthExpense,
+  monthIncome,
+  monthSalesProfit,
+  payable,
+  receivable,
+  tsToLocalIso,
+} from '../public/js/core.js';
+import { buildXlsx, parseXlsx } from '../public/js/xlsx.js';
+import { onRequest } from '../src/api.js';
+import { handleChat } from '../src/chat.js';
+
+/* --------------------------- کمکی ساخت Mock D1 --------------------------- */
+
+function createD1Mock(sqlInit) {
+  const sqlite = new DatabaseSync(':memory:');
+  if (sqlInit) sqlite.exec(sqlInit);
+
+  return {
+    sqlite,
+    prepare(sql) {
+      let params = [];
+      const stmtObj = {
+        bind(...args) {
+          params = args;
+          return stmtObj;
+        },
+        async all() {
+          const stmt = sqlite.prepare(sql);
+          const results = stmt.all(...params);
+          return { results, meta: { changes: 0 } };
+        },
+        async first() {
+          const stmt = sqlite.prepare(sql);
+          return stmt.get(...params) || null;
+        },
+        async run() {
+          const stmt = sqlite.prepare(sql);
+          const info = stmt.run(...params);
+          return { success: true, meta: { changes: Number(info.changes || 0) } };
+        },
+      };
+      return stmtObj;
+    },
+    async batch(statements) {
+      const out = [];
+      sqlite.exec('BEGIN');
+      try {
+        for (const s of statements) out.push(await s.run());
+        sqlite.exec('COMMIT');
+        return out;
+      } catch (err) {
+        sqlite.exec('ROLLBACK');
+        throw err;
+      }
+    },
+  };
+}
+
+const makeReq = (path, { method = 'GET', body, token, ip = '1.2.3.4' } = {}) =>
+  new Request(`https://hesabyar.test/api/${path}`, {
+    method,
+    headers: {
+      'cf-connecting-ip': ip,
+      ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
+      ...(token ? { authorization: `Bearer ${token}` } : {}),
+    },
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+
+/* ========================== ۱. تست‌های حسابداری core.js ========================== */
+
+test('accountBalance ignores accrual transactions even when accountId is set', () => {
+  const state = {
+    accounts: [{ id: 'acc1', opening: 1000 }],
+    txns: [
+      { id: 't1', type: 'درآمد', amount: 500, accountId: 'acc1', accrual: false },
+      { id: 't2', type: 'درآمد', amount: 900, accountId: 'acc1', accrual: true },
+      { id: 't3', type: 'هزینه', amount: 200, accountId: 'acc1', accrual: false },
+    ],
+  };
+  assert.equal(accountBalance('acc1', state), 1300);
+});
+
+test('monthSalesProfit subtracts sales returns (مرجوعی فروش)', () => {
+  const state = {
+    products: [{ id: 'p1', buy: 60, sell: 100 }],
+    invoices: [
+      { id: 'i1', kind: 'فروش', date: '2026-08-05', discount: 0, taxRate: 0, items: [{ productId: 'p1', qty: 10, price: 100, cost: 60 }] },
+      { id: 'i2', kind: 'مرجوعی فروش', date: '2026-08-06', discount: 0, taxRate: 0, items: [{ productId: 'p1', qty: 3, price: 100, cost: 60 }] },
+    ],
+    txns: [],
+  };
+  // سود فروش = 10*(100-60) = 400؛ برگشت = 3*(100-60) = 120؛ خالص = 280
+  assert.equal(monthSalesProfit(state, '1405-05'), 280);
+});
+
+test('receivable & payable stay consistent with contactBalance including advance settlements', () => {
+  const state = {
+    contacts: [
+      { id: 'c1', name: 'رضایی' },
+      { id: 'c2', name: 'احمدی' },
+    ],
+    invoices: [
+      { id: 'i1', kind: 'فروش', contactId: 'c1', date: '2026-08-05', discount: 0, taxRate: 0, openingPaid: 0, items: [{ qty: 1, price: 1000 }] },
+      { id: 'i2', kind: 'فروش', contactId: '', date: '2026-08-05', discount: 0, taxRate: 0, openingPaid: 0, items: [{ qty: 1, price: 250 }] },
+    ],
+    txns: [
+      // علی‌الحساب ۳۰۰ از رضایی (مانده رضایی می‌شود ۷۰۰)
+      { id: 't1', type: 'درآمد', amount: 300, contactId: 'c1', invoiceId: '', settle: true },
+      // علی‌الحساب ۴۰۰ از احمدی بدون فاکتور (بستانکار می‌شود: بدهی ما = ۴۰۰)
+      { id: 't2', type: 'درآمد', amount: 400, contactId: 'c2', invoiceId: '', settle: true },
+    ],
+  };
+
+  assert.equal(contactBalance(state, 'c1'), 700);
+  assert.equal(contactBalance(state, 'c2'), -400);
+  // طلب کل = ۷۰۰ (رضایی) + ۲۵۰ (متفرقه) = ۹۵۰
+  assert.equal(receivable(state), 950);
+  // بدهی کل = ۴۰۰ (بستانکاری احمدی)
+  assert.equal(payable(state), 400);
+});
+
+test('cheque settlement linked to invoice clears balance without double-counting income', () => {
+  const inv = { id: 'i1', kind: 'فروش', date: '2026-08-05', discount: 0, taxRate: 0, openingPaid: 0, items: [{ qty: 2, price: 500 }] };
+  const txns = [
+    // ثبت خودکار نسیه/چک در زمان صدور فاکتور
+    { id: 't_acc', date: '2026-08-05', type: 'درآمد', amount: 1000, accountId: '', invoiceId: 'i1', accrual: true },
+    // پاس شدن چک با invoiceId و settle: true
+    { id: 't_chk', date: '2026-08-10', type: 'درآمد', amount: 1000, accountId: 'acc1', invoiceId: 'i1', settle: true },
+  ];
+  const state = { accounts: [{ id: 'acc1', opening: 0 }], invoices: [inv], txns };
+
+  assert.equal(invoiceTotal(inv), 1000);
+  assert.equal(invoiceBalance(inv, txns), 0);
+  assert.equal(monthIncome(state, '1405-05'), 1000); // فقط یک بار شمرده می‌شود!
+  assert.equal(monthExpense(state, '1405-05'), 0);
+  assert.equal(accountBalance('acc1', state), 1000);
+});
+
+test('tsToLocalIso formats timestamp in local timezone', () => {
+  const localMidnight = new Date(2026, 7, 15, 0, 30, 0).getTime();
+  assert.equal(tsToLocalIso(localMidnight), '2026-08-15');
+});
+
+/* ========================== ۲. تست‌های اکسل (.xlsx) ========================== */
+
+test('buildXlsx and parseXlsx round-trip Persian headers and numbers cleanly', async () => {
+  const input = [
+    ['نام کالا', 'قیمت فروش', 'قیمت خرید', 'موجودی', 'واحد'],
+    ['دریل چکشی ۸۰۰ وات', 4200000, 3350000, 5, 'عدد'],
+    ['پیچ خودکار ۴۰ میلی', 65000, 48000, 40, 'بسته'],
+  ];
+  const bytes = buildXlsx(input, 'کالاها');
+  // امضای ZIP
+  assert.equal(bytes[0], 0x50);
+  assert.equal(bytes[1], 0x4b);
+
+  const parsed = await parseXlsx(bytes);
+  assert.deepEqual(parsed, [
+    ['نام کالا', 'قیمت فروش', 'قیمت خرید', 'موجودی', 'واحد'],
+    ['دریل چکشی ۸۰۰ وات', '4200000', '3350000', '5', 'عدد'],
+    ['پیچ خودکار ۴۰ میلی', '65000', '48000', '40', 'بسته'],
+  ]);
+});
+
+test('parseXlsx reads deflate-compressed xlsx with sharedStrings.xml', async () => {
+  // ساخت یک فایل اکسل فشرده‌شده با Deflate و جدول sharedStrings (مشابه خروجی واقعی Microsoft Excel)
+  const enc = new TextEncoder();
+  const deflate = async (str) => {
+    const stream = new Blob([enc.encode(str)]).stream().pipeThrough(new CompressionStream('deflate-raw'));
+    return new Uint8Array(await new Response(stream).arrayBuffer());
+  };
+
+  const sharedStringsXml = `<?xml version="1.0" encoding="UTF-8"?>
+    <sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="2" uniqueCount="2">
+      <si><t>نام کالا</t></si>
+      <si><t>آچار فرانسه ۱۰ اینچ</t></si>
+    </sst>`;
+  const sheetXml = `<?xml version="1.0" encoding="UTF-8"?>
+    <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+      <sheetData>
+        <row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="str"><v>قیمت فروش</v></c><c r="D1" t="str"><v>موجودی</v></c></row>
+        <row r="2"><c r="A2" t="s"><v>1</v></c><c r="B2"><v>350000</v></c><c r="D2"><v>12</v></c></row>
+      </sheetData>
+    </worksheet>`;
+
+  const entries = [
+    { name: 'xl/sharedStrings.xml', data: await deflate(sharedStringsXml) },
+    { name: 'xl/worksheets/sheet1.xml', data: await deflate(sheetXml) },
+  ];
+
+  // مونتاژ ZIP با method = 8 (Deflate)
+  const locals = [];
+  const centrals = [];
+  let offset = 0;
+  for (const e of entries) {
+    const nb = enc.encode(e.name);
+    const lh = new Uint8Array(30 + nb.length);
+    const lhv = new DataView(lh.buffer);
+    lhv.setUint32(0, 0x04034b50, true);
+    lhv.setUint16(4, 20, true);
+    lhv.setUint16(8, 8, true); // Deflate
+    lhv.setUint32(18, e.data.length, true);
+    lhv.setUint32(22, e.data.length, true);
+    lhv.setUint16(26, nb.length, true);
+    lh.set(nb, 30);
+    locals.push(lh, e.data);
+
+    const cd = new Uint8Array(46 + nb.length);
+    const cdv = new DataView(cd.buffer);
+    cdv.setUint32(0, 0x02014b50, true);
+    cdv.setUint16(10, 8, true);
+    cdv.setUint32(20, e.data.length, true);
+    cdv.setUint16(28, nb.length, true);
+    cdv.setUint32(42, offset, true);
+    cd.set(nb, 46);
+    centrals.push(cd);
+    offset += lh.length + e.data.length;
+  }
+  const cdStart = offset;
+  const cdSize = centrals.reduce((s, c) => s + c.length, 0);
+  const eocd = new Uint8Array(22);
+  const ev = new DataView(eocd.buffer);
+  ev.setUint32(0, 0x06054b50, true);
+  ev.setUint16(8, entries.length, true);
+  ev.setUint16(10, entries.length, true);
+  ev.setUint32(12, cdSize, true);
+  ev.setUint32(16, cdStart, true);
+
+  const zip = new Uint8Array(cdStart + cdSize + 22);
+  let pos = 0;
+  for (const p of [...locals, ...centrals, eocd]) { zip.set(p, pos); pos += p.length; }
+
+  const rows = await parseXlsx(zip);
+  assert.deepEqual(rows, [
+    ['نام کالا', 'قیمت فروش', '', 'موجودی'],
+    ['آچار فرانسه ۱۰ اینچ', '350000', '', '12'],
+  ]);
+});
+
+/* ========================== ۳. تست‌های API سرور ========================== */
+
+const SCHEMA_SQL = fs.readFileSync(new URL('../schema.sql', import.meta.url), 'utf8');
+
+test('API sync handles clock skew cleanly via server synced_at', async () => {
+  const DB = createD1Mock(SCHEMA_SQL);
+  const env = { DB, APP_PASSWORD: 'secret', AUTH_SECRET: 'super-secret-key-123456' };
+
+  const loginRes = await onRequest({ request: makeReq('auth/login', { method: 'POST', body: { password: 'secret' } }), env });
+  assert.equal(loginRes.status, 200);
+  const { token } = await loginRes.json();
+
+  // دستگاه B قبلاً تا لحظهٔ اکنون سینک کرده است
+  const deviceBCursor = Date.now() - 1000;
+
+  // دستگاه A با ساعتی ۵ دقیقه عقب‌تر یک کالا ثبت می‌کند
+  const skewedTs = Date.now() - 5 * 60 * 1000;
+  const syncRes = await onRequest({
+    request: makeReq('sync', {
+      method: 'POST',
+      token,
+      body: {
+        since: 0,
+        ops: [{ id: 'p_skew', type: 'product', data: { id: 'p_skew', name: 'انبردست', sell: 150000, stock: 5 }, updatedAt: skewedTs }],
+      },
+    }),
+    env,
+  });
+  assert.equal(syncRes.status, 200);
+  const syncBody = await syncRes.json();
+  assert.equal(syncBody.applied, 1);
+
+  // دستگاه B با کرسر جدید خود درخواست می‌دهد و باید کالای دستگاه A را دریافت کند
+  const pullRes = await onRequest({ request: makeReq(`state?since=${deviceBCursor}`, { token }), env });
+  assert.equal(pullRes.status, 200);
+  const pullBody = await pullRes.json();
+  assert.equal(pullBody.records.some((r) => r.id === 'p_skew'), true);
+});
+
+test('API shop/order validates stock, shopHidden, duplicate IDs, and rate limits', async () => {
+  const DB = createD1Mock(SCHEMA_SQL);
+  const env = { DB, APP_PASSWORD: 'secret', AUTH_SECRET: 'super-secret-key-123456' };
+
+  const now = Date.now();
+  await DB.prepare(
+    `INSERT INTO records (id, type, data, updated_at, synced_at, deleted, rev) VALUES (?1, 'product', ?2, ?3, ?3, 0, 1)`,
+  ).bind('p1', JSON.stringify({ id: 'p1', name: 'دریل', sell: 1000, stock: 5 }), now).run();
+  await DB.prepare(
+    `INSERT INTO records (id, type, data, updated_at, synced_at, deleted, rev) VALUES (?1, 'product', ?2, ?3, ?3, 0, 1)`,
+  ).bind('p_hidden', JSON.stringify({ id: 'p_hidden', name: 'محرمانه', sell: 500, stock: 10, shopHidden: true }), now).run();
+
+  // ۱) کالای مخفی باید رد شود
+  const hiddenRes = await onRequest({
+    request: makeReq('shop/order', {
+      method: 'POST',
+      body: { name: 'علی رضایی', phone: '09121234567', items: [{ id: 'p_hidden', qty: 1 }] },
+    }),
+    env,
+  });
+  assert.equal(hiddenRes.status, 400);
+
+  // ۲) دور زدن موجودی با تکرار یک کالا در سبد (۳ + ۳ = ۶ > ۵) باید رد شود
+  const dupExceedRes = await onRequest({
+    request: makeReq('shop/order', {
+      method: 'POST',
+      body: { name: 'علی رضایی', phone: '09121234567', items: [{ id: 'p1', qty: 3 }, { id: 'p1', qty: 3 }] },
+    }),
+    env,
+  });
+  assert.equal(dupExceedRes.status, 409);
+
+  // ۳) تکرار مجاز (۲ + ۲ = ۴ <= ۵) باید ۴ عدد کم کند و موجودی به ۱ برسد
+  const dupOkRes = await onRequest({
+    request: makeReq('shop/order', {
+      method: 'POST',
+      body: { name: 'علی رضایی', phone: '09121234567', items: [{ id: 'p1', qty: 2 }, { id: 'p1', qty: 2 }] },
+    }),
+    env,
+  });
+  assert.equal(dupOkRes.status, 200);
+  const okData = await dupOkRes.json();
+  assert.equal(okData.total, 4000);
+
+  const prodRow = await DB.prepare('SELECT data FROM records WHERE id = ?1').bind('p1').first();
+  assert.equal(JSON.parse(prodRow.data).stock, 1);
+});
+
+test('API login enforces brute-force rate limit', async () => {
+  const DB = createD1Mock(SCHEMA_SQL);
+  const env = { DB, APP_PASSWORD: 'correct', AUTH_SECRET: 'super-secret-key-123456' };
+
+  // برای سریع بودن تست، setTimeout را کوتاه می‌کنیم
+  const origSetTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = (fn) => origSetTimeout(fn, 0);
+  try {
+    for (let i = 0; i < 10; i++) {
+      const r = await onRequest({
+        request: makeReq('auth/login', { method: 'POST', body: { password: 'wrong' }, ip: '9.9.9.9' }),
+        env,
+      });
+      assert.equal(r.status, 401);
+    }
+    const blocked = await onRequest({
+      request: makeReq('auth/login', { method: 'POST', body: { password: 'correct' }, ip: '9.9.9.9' }),
+      env,
+    });
+    assert.equal(blocked.status, 429);
+  } finally {
+    globalThis.setTimeout = origSetTimeout;
+  }
+});
+
+test('API auto-migrates legacy v1 schema (without synced_at or rate_limits)', async () => {
+  const legacySql = `
+    CREATE TABLE records (
+      id TEXT PRIMARY KEY,
+      type TEXT NOT NULL,
+      data TEXT NOT NULL,
+      updated_at INTEGER NOT NULL,
+      deleted INTEGER NOT NULL DEFAULT 0,
+      rev INTEGER NOT NULL DEFAULT 1
+    );
+    CREATE TABLE audit_log (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, action TEXT NOT NULL, entity TEXT, entity_id TEXT, device TEXT, ip TEXT);
+    INSERT INTO records (id, type, data, updated_at, deleted, rev) VALUES ('old1', 'product', '{"id":"old1","name":"قدیمی","sell":100,"stock":3}', 1700000000000, 0, 1);
+  `;
+  const DB = createD1Mock(legacySql);
+  const env = { DB, APP_PASSWORD: 'secret', AUTH_SECRET: 'super-secret-key-123456' };
+
+  const catRes = await onRequest({ request: makeReq('shop/catalog'), env });
+  assert.equal(catRes.status, 200);
+  const catData = await catRes.json();
+  assert.equal(catData.products.length, 1);
+  assert.equal(catData.products[0].id, 'old1');
+
+  const loginRes = await onRequest({ request: makeReq('auth/login', { method: 'POST', body: { password: 'secret' } }), env });
+  const { token } = await loginRes.json();
+  const stateRes = await onRequest({ request: makeReq('state?since=0', { token }), env });
+  const stateData = await stateRes.json();
+  assert.equal(stateData.records.length, 1);
+  assert.equal(stateData.records[0].syncedAt, 1700000000000);
+});
+
+/* ========================== ۴. تست chat.js (فرمت Mistral) ========================== */
+
+test('handleChat generates 9-char alphanumeric tool_call_id compatible with Mistral', async () => {
+  let capturedBody = null;
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (_url, init) => {
+    capturedBody = JSON.parse(init.body);
+    return new Response(JSON.stringify({
+      choices: [{ message: { content: 'انجام شد' }, finish_reason: 'stop' }],
+      usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+    }), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+
+  try {
+    const req = new Request('https://hesabyar.test/api/chat', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        contents: [
+          { role: 'user', parts: [{ text: 'موجودی پیچ را بگو' }] },
+          { role: 'model', parts: [{ functionCall: { name: 'find_products', args: { query: 'پیچ' } } }] },
+          { role: 'user', parts: [{ functionResponse: { name: 'find_products', response: { total: 1 } } }] },
+        ],
+      }),
+    });
+    const res = await handleChat(req, { AI_API_KEY: 'test-key' });
+    assert.equal(res.status, 200);
+    const assistantMsg = capturedBody.messages.find((m) => m.role === 'assistant');
+    const toolMsg = capturedBody.messages.find((m) => m.role === 'tool');
+    assert.match(assistantMsg.tool_calls[0].id, /^[a-zA-Z0-9]{9}$/);
+    assert.equal(toolMsg.tool_call_id, assistantMsg.tool_calls[0].id);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});

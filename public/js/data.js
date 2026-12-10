@@ -3,9 +3,9 @@
  *
  * مدل ذخیره‌سازی:
  *   منبع حقیقت (source of truth) همیشه سرور است.
- *   مرورگر فقط یک «کش خواندنی» + «صف تغییرات ارسال‌نشده» نگه می‌دارد
- *   تا قطعی اینترنت مغازه کار را متوقف نکند. به محض وصل شدن، صف خالی و
- *   تغییرات سرور دریافت می‌شود (حل تعارض: آخرین نوشته برنده است).
+ *   مرورگر کش خواندنی + صف تغییرات ارسال‌نشده را در IndexedDB (و آینه در localStorage)
+ *   نگه می‌دارد تا هم در قطعی اینترنت و هم با رشد حجم داده‌ها (بیش از ۵ مگابایت)
+ *   هیچ تغییری از دست نرود.
  */
 
 import { uid } from './core.js';
@@ -17,6 +17,9 @@ const LS = {
   cursor: 'hesabyar.cursor.v2',
   theme: 'hesabyar.theme',
 };
+
+const IDB_NAME = 'hesabyar_offline_v1';
+const IDB_STORE = 'kv';
 
 export const COLLECTIONS = {
   account: 'accounts',
@@ -42,6 +45,8 @@ export const DEFAULT_SETTINGS = {
   addNewFromPurchase: true,
   shopReserveStock: true,
   lowStockDays: 7,
+  chequeNotify: true,
+  chequeNotifyDays: 7,
 };
 
 const emptyState = () => ({
@@ -58,8 +63,75 @@ const readJson = (key, fallback) => {
 };
 
 const writeJson = (key, value) => {
-  try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* حافظه پر است */ }
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+    return true;
+  } catch {
+    return false; // محدودیت ۵ مگابایتی localStorage — IndexedDB پشتیبان است
+  }
 };
+
+/* ============================= IndexedDB ================================= */
+
+let idbPromise = null;
+function openIdb() {
+  if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+  if (idbPromise) return idbPromise;
+  idbPromise = new Promise((resolve) => {
+    try {
+      const req = indexedDB.open(IDB_NAME, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(IDB_STORE)) db.createObjectStore(IDB_STORE);
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+  return idbPromise;
+}
+
+async function idbGet(key) {
+  const db = await openIdb();
+  if (!db) return undefined;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(IDB_STORE, 'readonly');
+      const req = tx.objectStore(IDB_STORE).get(key);
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(undefined);
+    } catch { resolve(undefined); }
+  });
+}
+
+async function idbPutMany(entries) {
+  const db = await openIdb();
+  if (!db) return;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(IDB_STORE, 'readwrite');
+      const os = tx.objectStore(IDB_STORE);
+      for (const [k, v] of entries) os.put(v, k);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    } catch { resolve(); }
+  });
+}
+
+async function idbClear() {
+  const db = await openIdb();
+  if (!db) return;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(IDB_STORE, 'readwrite');
+      tx.objectStore(IDB_STORE).clear();
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    } catch { resolve(); }
+  });
+}
 
 /* ================================ API ==================================== */
 
@@ -115,15 +187,25 @@ export const api = {
 
 /* =============================== Store =================================== */
 
+const sameRecord = (a, b) => {
+  if (!a || !b) return false;
+  if (a.updatedAt === b.updatedAt && a.rev !== undefined && b.rev !== undefined && a.rev === b.rev) return true;
+  try { return JSON.stringify(a) === JSON.stringify(b); } catch { return false; }
+};
+
 class Store extends EventTarget {
   constructor() {
     super();
     this.state = emptyState();
     this.outbox = readJson(LS.outbox, []);
     this.cursor = Number(localStorage.getItem(LS.cursor) || 0);
-    this.status = { online: navigator.onLine, syncing: false, lastSync: 0, error: '', pending: 0 };
+    this.status = { online: typeof navigator === 'undefined' ? true : navigator.onLine, syncing: false, lastSync: 0, error: '', pending: this.outbox.length };
     this._syncTimer = null;
+    this._batchDepth = 0;
+    this._batchDirty = false;
+    this._resyncRequested = false;
     this._hydrateFromCache();
+    this.ready = this._hydrateFromIdb();
   }
 
   /* ------------------------------ وضعیت ------------------------------ */
@@ -141,20 +223,54 @@ class Store extends EventTarget {
 
   _hydrateFromCache() {
     const cached = readJson(LS.cache, null);
-    if (cached && cached.settings) this.state = { ...emptyState(), ...cached };
+    if (cached && cached.settings) {
+      this.state = { ...emptyState(), ...cached, settings: { ...DEFAULT_SETTINGS, ...cached.settings, id: 'settings' } };
+    }
+  }
+
+  async _hydrateFromIdb() {
+    try {
+      const [idbCache, idbOutbox, idbCursor] = await Promise.all([
+        idbGet('cache'), idbGet('outbox'), idbGet('cursor'),
+      ]);
+      // اگر localStorage به‌خاطر محدودیت فضا پر یا خالی بوده، نسخه کامل‌تر IndexedDB بازیابی می‌شود
+      const curCount = Object.values(COLLECTIONS).reduce((acc, k) => acc + (this.state[k]?.length || 0), 0);
+      const idbCount = idbCache
+        ? Object.values(COLLECTIONS).reduce((acc, k) => acc + (idbCache[k]?.length || 0), 0)
+        : 0;
+      if (idbCache && idbCache.settings && (curCount === 0 || idbCount > curCount)) {
+        this.state = { ...emptyState(), ...idbCache, settings: { ...DEFAULT_SETTINGS, ...idbCache.settings, id: 'settings' } };
+      }
+      if (Array.isArray(idbOutbox) && idbOutbox.length > this.outbox.length) {
+        this.outbox = idbOutbox;
+        this.setStatus({});
+      }
+      if (typeof idbCursor === 'number' && idbCursor > this.cursor) {
+        this.cursor = idbCursor;
+      }
+    } catch { /* بی‌اهمیت */ }
   }
 
   _persistCache() {
     writeJson(LS.cache, this.state);
     writeJson(LS.outbox, this.outbox);
-    localStorage.setItem(LS.cursor, String(this.cursor));
+    try { localStorage.setItem(LS.cursor, String(this.cursor)); } catch { /* بی‌اهمیت */ }
+    void idbPutMany([
+      ['cache', this.state],
+      ['outbox', this.outbox],
+      ['cursor', this.cursor],
+    ]);
   }
 
   clearLocal() {
-    [LS.cache, LS.outbox, LS.cursor].forEach((k) => localStorage.removeItem(k));
+    [LS.cache, LS.outbox, LS.cursor].forEach((k) => {
+      try { localStorage.removeItem(k); } catch { /* بی‌اهمیت */ }
+    });
+    void idbClear();
     this.state = emptyState();
     this.outbox = [];
     this.cursor = 0;
+    this.setStatus({ lastSync: 0, error: '' });
   }
 
   /* ---------------------------- خواندن داده ---------------------------- */
@@ -165,27 +281,36 @@ class Store extends EventTarget {
 
   /* ---------------------------- نوشتن داده ---------------------------- */
 
-  /** ایجاد یا به‌روزرسانی یک رکورد (خوشبینانه در UI، سپس ارسال به سرور) */
+  /** ایجاد یا به‌روزرسانی یک رکورد (ادغام کامل در کلاینت و صف سرور تا فیلدی پاک نشود) */
   put(type, record) {
     const collection = COLLECTIONS[type];
     const now = Date.now();
-    // updatedAt فراداده است و نباید داخل خود رکورد ذخیره/ارسال شود
-    const { updatedAt: _drop, ...clean } = record || {};
-    const item = { ...clean, id: clean.id || uid(type), updatedAt: now };
+    // updatedAt و rev فراداده هستند و نباید داخل بدنه رکورد ارسال شوند
+    const { updatedAt: _drop, rev: _dropRev, ...clean } = record || {};
+    const id = type === 'settings' ? 'settings' : (clean.id || uid(type));
 
+    let payload;
+    let stored;
     if (type === 'settings') {
-      this.state.settings = { ...this.state.settings, ...clean, id: 'settings' };
+      const merged = { ...this.state.settings, ...clean, id: 'settings' };
+      this.state.settings = merged;
+      payload = merged;
+      stored = merged;
     } else {
       const list = this.state[collection];
-      const index = list.findIndex((x) => x.id === item.id);
-      if (index >= 0) list[index] = { ...list[index], ...clean, id: item.id };
-      else list.unshift(item);
+      const index = list.findIndex((x) => x.id === id);
+      const existing = index >= 0 ? list[index] : null;
+      const { updatedAt: _eu, rev: _er, ...existingClean } = existing || {};
+      payload = { ...existingClean, ...clean, id };
+      stored = { ...payload, updatedAt: now };
+      if (index >= 0) list[index] = stored;
+      else list.unshift(stored);
     }
 
-    const data = type === 'settings' ? this.state.settings : clean;
-    this._queue({ id: item.id, type, data: { ...data, id: item.id }, updatedAt: now });
-    this._afterMutation();
-    return item;
+    this._queue({ id, type, data: payload, updatedAt: now });
+    if (this._batchDepth > 0) this._batchDirty = true;
+    else this._afterMutation();
+    return stored;
   }
 
   /** حذف نرم — حذف هم بین دستگاه‌ها همگام می‌شود */
@@ -193,13 +318,69 @@ class Store extends EventTarget {
     const collection = COLLECTIONS[type];
     this.state[collection] = this.state[collection].filter((x) => x.id !== id);
     this._queue({ id, type, deleted: true, updatedAt: Date.now() });
-    this._afterMutation();
+    if (this._batchDepth > 0) this._batchDirty = true;
+    else this._afterMutation();
   }
 
-  /** چند تغییر در یک تراکنش منطقی (مثلاً ذخیره فاکتور + به‌روزرسانی موجودی) */
+  /**
+   * اجرای چند تغییر در یک دسته واقعی:
+   * ذخیره در کش، رندر UI و زمان‌بندی همگام‌سازی فقط یک‌بار در پایان انجام می‌شود.
+   */
   batch(fn) {
-    const silent = { put: (t, r) => this.put(t, r), remove: (t, id) => this.remove(t, id) };
-    fn(silent);
+    this._batchDepth += 1;
+    const handle = { put: (t, r) => this.put(t, r), remove: (t, id) => this.remove(t, id) };
+    try {
+      return fn(handle);
+    } finally {
+      this._batchDepth -= 1;
+      if (this._batchDepth === 0 && this._batchDirty) {
+        this._batchDirty = false;
+        this._afterMutation();
+      }
+    }
+  }
+
+  /** بازیابی نسخه پشتیبان JSON (فرمت سرور یا فرمت کش محلی) */
+  restoreBackup(raw) {
+    const parsed = typeof raw === 'string'
+      ? JSON.parse(raw.replace(/^\ufeff/, ''))
+      : raw;
+    if (!parsed || typeof parsed !== 'object') throw new Error('ساختار فایل پشتیبان معتبر نیست.');
+
+    let count = 0;
+    this.batch((tx) => {
+      // فرمت خروجی سرور: { version: 2, data: { product: [...], settings: [...] } }
+      if (parsed.data && typeof parsed.data === 'object') {
+        for (const [type, items] of Object.entries(parsed.data)) {
+          if (!Array.isArray(items)) continue;
+          if (type === 'settings') {
+            if (items[0]) { tx.put('settings', items[0]); count += 1; }
+            continue;
+          }
+          if (!COLLECTIONS[type]) continue;
+          for (const item of items) {
+            if (item && typeof item === 'object') { tx.put(type, item); count += 1; }
+          }
+        }
+        return;
+      }
+
+      // فرمت کش محلی: { settings: {...}, products: [...], ... }
+      if (parsed.settings && typeof parsed.settings === 'object') {
+        tx.put('settings', parsed.settings);
+        count += 1;
+      }
+      for (const [type, col] of Object.entries(COLLECTIONS)) {
+        const items = parsed[col];
+        if (!Array.isArray(items)) continue;
+        for (const item of items) {
+          if (item && typeof item === 'object') { tx.put(type, item); count += 1; }
+        }
+      }
+    });
+
+    if (!count) throw new Error('هیچ رکورد قابل بازیابی در این فایل پیدا نشد.');
+    return count;
   }
 
   _queue(op) {
@@ -217,7 +398,46 @@ class Store extends EventTarget {
 
   /* --------------------------- همگام‌سازی --------------------------- */
 
-  _merge(records) {
+  _applyPendingOn(targetState) {
+    for (const op of this.outbox) {
+      if (op.type === 'settings') {
+        if (!op.deleted && op.data) {
+          targetState.settings = { ...DEFAULT_SETTINGS, ...op.data, id: 'settings' };
+        }
+        continue;
+      }
+      const col = COLLECTIONS[op.type];
+      if (!col) continue;
+      const list = targetState[col];
+      const idx = list.findIndex((x) => x.id === op.id);
+      if (op.deleted) {
+        if (idx >= 0) list.splice(idx, 1);
+      } else if (op.data) {
+        const next = { ...op.data, id: op.id, updatedAt: op.updatedAt };
+        if (idx >= 0) list[idx] = next;
+        else list.unshift(next);
+      }
+    }
+  }
+
+  _merge(records, { replace = false } = {}) {
+    if (replace) {
+      const fresh = emptyState();
+      for (const rec of records || []) {
+        if (rec.deleted) continue;
+        if (rec.type === 'settings') {
+          fresh.settings = { ...DEFAULT_SETTINGS, ...rec.data, id: 'settings' };
+          continue;
+        }
+        const col = COLLECTIONS[rec.type];
+        if (!col) continue;
+        fresh[col].push({ ...rec.data, id: rec.id, updatedAt: rec.updatedAt, rev: rec.rev });
+      }
+      this._applyPendingOn(fresh);
+      this.state = fresh;
+      return true;
+    }
+
     if (!records?.length) return false;
     let touched = false;
 
@@ -227,8 +447,11 @@ class Store extends EventTarget {
 
       if (rec.type === 'settings') {
         if (!rec.deleted && !pending) {
-          this.state.settings = { ...DEFAULT_SETTINGS, ...rec.data, id: 'settings' };
-          touched = true;
+          const nextSettings = { ...DEFAULT_SETTINGS, ...rec.data, id: 'settings' };
+          if (!sameRecord(this.state.settings, nextSettings)) {
+            this.state.settings = nextSettings;
+            touched = true;
+          }
         }
         continue;
       }
@@ -242,10 +465,12 @@ class Store extends EventTarget {
         continue;
       }
       if (pending) continue;
-      const incoming = { ...rec.data, id: rec.id, updatedAt: rec.updatedAt };
+      const incoming = { ...rec.data, id: rec.id, updatedAt: rec.updatedAt, rev: rec.rev };
       if (index >= 0) {
-        list[index] = incoming;
-        touched = true;
+        if (!sameRecord(list[index], incoming)) {
+          list[index] = incoming;
+          touched = true;
+        }
       } else {
         list.push(incoming);
         touched = true;
@@ -259,10 +484,13 @@ class Store extends EventTarget {
     this._syncTimer = setTimeout(() => this.sync(), delay);
   }
 
-  async sync({ full = false } = {}) {
+  async sync({ full = false, replace = false } = {}) {
     if (!auth.token) return;
-    if (this.status.syncing) return;
-    if (!navigator.onLine) {
+    if (this.status.syncing) {
+      this._resyncRequested = true;
+      return;
+    }
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
       this.setStatus({ online: false });
       return;
     }
@@ -272,28 +500,28 @@ class Store extends EventTarget {
     try {
       let since = full ? 0 : this.cursor;
       let res;
-      // سرور در هر درخواست حداکثر ۵۰۰ تغییر میپذیرد؛ صف بزرگ (ورود گروهی)
-      // تکهتکه ارسال میشود تا هیچ‌وقت قفل نشود
+      let changed = false;
+
       if (!sending.length) {
         res = await api.pull(since);
+        changed = this._merge(res.records || [], { replace });
       } else {
         const CHUNK = 200;
+        let lastServerTime = since;
         for (let i = 0; i < sending.length; i += CHUNK) {
           const part = sending.slice(i, i + CHUNK);
-          res = await api.sync(since, part);
+          const isFirst = i === 0;
+          res = await api.sync(isFirst ? since : lastServerTime, part);
           const partKeys = new Set(part.map((o) => `${o.id}:${o.updatedAt}`));
           this.outbox = this.outbox.filter((o) => !partKeys.has(`${o.id}:${o.updatedAt}`));
           this._persistCache();
           this.setStatus({ syncing: true });
-          if (this._merge(res.records || [])) this._chunkChanged = true;
-          since = res.serverTime || since;
+          if (this._merge(res.records || [], { replace: replace && isFirst })) changed = true;
+          lastServerTime = res.serverTime || lastServerTime;
         }
       }
 
-      // عملیاتی که موفق رفتند از صف حذف می‌شوند (بقیه دفعه بعد می‌روند)
-      const changed = (sending.length ? false : this._merge(res.records || [])) || !!this._chunkChanged;
-      this._chunkChanged = false;
-      // ۳ ثانیه هم‌پوشانی تا تغییری در مرز زمانی جا نماند
+      // ۳ ثانیه هم‌پوشانی بر اساس ساعت سرور (synced_at) تا هیچ تغییری در مرز زمانی جا نماند
       this.cursor = Math.max(0, (res.serverTime || Date.now()) - 3000);
       this._persistCache();
       this.setStatus({ syncing: false, online: true, lastSync: Date.now(), error: '' });
@@ -308,17 +536,25 @@ class Store extends EventTarget {
       if (err instanceof ApiError && err.status === 401) {
         this.dispatchEvent(new CustomEvent('unauthorized'));
       }
+    } finally {
+      if (this._resyncRequested) {
+        this._resyncRequested = false;
+        this.scheduleSync(300);
+      }
     }
   }
 
-  /** بارگیری کامل از سرور (پس از ورود یا در دستگاه جدید)
-   *  توجه: صف تغییرات ارسال‌نشده (outbox) عمداً دست‌نخورده می‌ماند تا
-   *  ثبت‌های آفلاین کاربر با همگام‌سازی کامل از بین نروند. */
+  /**
+   * بارگیری کامل از سرور (پس از ورود یا همگام‌سازی مجدد).
+   * تا قبل از پاسخ موفق سرور، کش محلی پاک نمی‌شود تا در حالت آفلاین داده نپرد.
+   */
   async bootstrap() {
-    this.cursor = 0;
-    this.state = emptyState();
-    await this.sync({ full: true });
-    this.emitChange();
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      this.setStatus({ online: false });
+      return false;
+    }
+    await this.sync({ full: true, replace: true });
+    return true;
   }
 
   startAutoSync() {

@@ -5,11 +5,11 @@
 
 import {
   ACCOUNT_TYPES, CHEQUE_KINDS, CHEQUE_STATUS, CONTACT_ROLES, DOC_TYPES,
-  EXPENSE_CATS, INCOME_CATS, MONTHS, PAY_METHODS,
-  accountBalance, cashTotal, currentMonthKey, esc, faNum, invoiceBalance, invoiceProfit,
-  isoPlusDays, isoToJalali, lastMonthKeys, money, moneyShort, monthExpense, monthIncome,
-  monthKey, monthKeyLabel, monthSalesProfit, monthTxns, num, openCheques, payable,
-  normText, receivable, stockValue, todayIso, toman, uniq,
+  EXPENSE_CATS, INCOME_CATS, PAY_METHODS, SALES_SIGN,
+  accountBalance, cashTotal, currentMonthKey, esc, faNum, invoiceBalance,
+  isLedgerExpense, isoPlusDays, isoToJalali, lastMonthKeys, money, moneyShort,
+  monthExpense, monthIncome, monthKey, monthKeyLabel, monthSalesProfit, monthTxns,
+  num, openCheques, payable, normText, receivable, stockValue, todayIso, toman, uniq,
   CAT_COLLECT, CAT_PAY_DEBT, contactBalance, contactCheques, contactInvoices,
   contactOpenInvoices, contactTxns, invoiceStatus, invoiceTotal, sum,
 } from './core.js';
@@ -17,7 +17,8 @@ import {
   $, banner, card, chip, confirmDialog, dateField, download, empty, icon,
   number as numberField, openDrawer, rowActions, select, stat, table, text, textarea, toast,
 } from './ui.js';
-import { api, auth, store as dataStore } from './data.js';
+import { api, store as dataStore } from './data.js';
+import { notifyPermission, notifySupported, requestNotifyPermission, runChequeReminder } from './notify.js';
 
 const contactOptions = (state) => state.contacts.map((c) => ({ v: c.id, t: c.name }));
 const accountOptions = (state) => state.accounts.map((a) => ({ v: a.id, t: a.name }));
@@ -296,33 +297,35 @@ function contactSettleForm(ctx, contact) {
       const targets = contactOpenInvoices(state, contact.id, receive ? 1 : -1);
       let left = amount;
       let touched = 0;
-      targets.forEach((inv) => {
-        if (left <= 0) return;
-        const part = Math.min(left, invoiceBalance(inv, state.txns));
-        if (part <= 0) return;
-        left -= part;
-        touched += 1;
-        store.put('txn', {
-          date,
-          type: receive ? 'درآمد' : 'هزینه',
-          cat: receive ? CAT_COLLECT : CAT_PAY_DEBT,
-          amount: part, accountId: values.accountId, contactId: contact.id,
-          method: values.method || 'نقد',
-          note: `تسویه فاکتور #${inv.no || ''}${values.note ? ` — ${values.note}` : ''}`,
-          invoiceId: inv.id, settle: true,
+      store.batch(() => {
+        targets.forEach((inv) => {
+          if (left <= 0) return;
+          const part = Math.min(left, invoiceBalance(inv, state.txns));
+          if (part <= 0) return;
+          left -= part;
+          touched += 1;
+          store.put('txn', {
+            date,
+            type: receive ? 'درآمد' : 'هزینه',
+            cat: receive ? CAT_COLLECT : CAT_PAY_DEBT,
+            amount: part, accountId: values.accountId, contactId: contact.id,
+            method: values.method || 'نقد',
+            note: `تسویه فاکتور #${inv.no || ''}${values.note ? ` — ${values.note}` : ''}`,
+            invoiceId: inv.id, settle: true,
+          });
         });
+        if (left > 0) {
+          store.put('txn', {
+            date,
+            type: receive ? 'درآمد' : 'هزینه',
+            cat: receive ? CAT_COLLECT : CAT_PAY_DEBT,
+            amount: left, accountId: values.accountId, contactId: contact.id,
+            method: values.method || 'نقد',
+            note: `${receive ? 'دریافت' : 'پرداخت'} علی‌الحساب${values.note ? ` — ${values.note}` : ''}`,
+            invoiceId: '', settle: true,
+          });
+        }
       });
-      if (left > 0) {
-        store.put('txn', {
-          date,
-          type: receive ? 'درآمد' : 'هزینه',
-          cat: receive ? CAT_COLLECT : CAT_PAY_DEBT,
-          amount: left, accountId: values.accountId, contactId: contact.id,
-          method: values.method || 'نقد',
-          note: `${receive ? 'دریافت' : 'پرداخت'} علی‌الحساب${values.note ? ` — ${values.note}` : ''}`,
-          invoiceId: '', settle: true,
-        });
-      }
       toast(touched ? `${faNum(touched)} فاکتور تسویه شد` : 'مبلغ علی‌الحساب ثبت شد', 'green');
       ctx.refresh();
       return true;
@@ -521,23 +524,29 @@ function chequeForm(ctx, cheque) {
 function chequeSettle(ctx, cheque) {
   const { state, store } = ctx;
   const incoming = cheque.kind === CHEQUE_KINDS[0];
+  const hasInvoice = !!cheque.invoiceId;
   openDrawer({
     title: 'پاس کردن چک',
     submitLabel: 'ثبت پاس شدن',
-    body: `<p class="muted small">مبلغ ${toman(cheque.amount)} به عنوان ${incoming ? 'درآمد' : 'هزینه'} ثبت می‌شود.</p>
+    body: `<p class="muted small">مبلغ ${toman(cheque.amount)} به عنوان ${incoming ? 'درآمد' : 'هزینه'} در حساب ثبت می‌شود${hasInvoice ? ' و به‌صورت تسویه به فاکتور مرتبط متصل می‌گردد (بدون دوباره‌شماری درآمد/هزینه).' : '.'}</p>
       <div class="form-grid">
         ${dateField('date', 'تاریخ پاس شدن', todayIso())}
         ${select('accountId', 'حساب', accountOptions(state), state.accounts[0]?.id || '', { blank: '—' })}
       </div>`,
     onSubmit(values) {
-      const txn = store.put('txn', {
-        date: values.date || todayIso(),
-        type: incoming ? 'درآمد' : 'هزینه',
-        cat: incoming ? 'وصول چک' : 'پرداخت چک',
-        amount: num(cheque.amount), accountId: values.accountId, contactId: cheque.contactId,
-        method: 'چک', note: `چک شماره ${cheque.no || ''}`,
+      store.batch(() => {
+        const txn = store.put('txn', {
+          date: values.date || todayIso(),
+          type: incoming ? 'درآمد' : 'هزینه',
+          cat: incoming ? 'وصول چک' : 'پرداخت چک',
+          amount: num(cheque.amount), accountId: values.accountId, contactId: cheque.contactId,
+          method: 'چک', note: `پاس شدن چک شماره ${cheque.no || ''}`,
+          invoiceId: cheque.invoiceId || '',
+          // چک متصل به فاکتور قبلاً به‌صورت تعهدی ثبت شده؛ پس هنگام پاس شدن «تسویه» است تا دوباره درآمد/هزینه نشود
+          settle: hasInvoice,
+        });
+        store.put('cheque', { ...cheque, status: 'پاس شده', txnId: txn.id });
       });
-      store.put('cheque', { ...cheque, status: 'پاس شده', txnId: txn.id });
       toast('چک پاس شد', 'green');
       ctx.refresh();
       return true;
@@ -642,7 +651,7 @@ export const budgets = {
     const key = ctx.params.month || currentMonthKey();
     const list = state.budgets.filter((b) => b.month === key);
     const spentOf = (cat) => monthTxns(state, key)
-      .filter((t) => t.type === 'هزینه' && t.cat === cat)
+      .filter((t) => isLedgerExpense(t) && t.cat === cat)
       .reduce((a, t) => a + num(t.amount), 0);
 
     const meters = list.length ? `<div class="meters">${list.map((b) => {
@@ -799,20 +808,22 @@ export const reports = {
       profit: money(monthSalesProfit(state, m)),
     }));
 
-    // پرفروش‌ترین کالاها
+    // پرفروش‌ترین کالاها (با کسر مرجوعی فروش و تخفیف ردیف)
     const sales = new Map();
-    state.invoices.filter((i) => i.kind === 'فروش').forEach((inv) => {
+    state.invoices.filter((i) => SALES_SIGN[i.kind]).forEach((inv) => {
+      const sign = SALES_SIGN[inv.kind];
       (inv.items || []).forEach((it) => {
         const name = it.desc || '—';
         const prev = sales.get(name) || { qty: 0, amount: 0 };
-        sales.set(name, { qty: prev.qty + num(it.qty), amount: prev.amount + num(it.qty) * num(it.price) });
+        const line = Math.max(0, num(it.qty) * num(it.price) - num(it.discount));
+        sales.set(name, { qty: prev.qty + sign * num(it.qty), amount: prev.amount + sign * line });
       });
     });
-    const top = [...sales.entries()].sort((a, b) => b[1].amount - a[1].amount).slice(0, 8);
+    const top = [...sales.entries()].filter(([, v]) => v.qty > 0 || v.amount > 0).sort((a, b) => b[1].amount - a[1].amount).slice(0, 8);
 
-    // ترکیب هزینه ماه جاری
+    // ترکیب هزینه ماه جاری (بدون تسویه بدهی)
     const byCat = new Map();
-    monthTxns(state, key).filter((t) => t.type === 'هزینه').forEach((t) => {
+    monthTxns(state, key).filter(isLedgerExpense).forEach((t) => {
       byCat.set(t.cat || 'متفرقه', (byCat.get(t.cat || 'متفرقه') || 0) + num(t.amount));
     });
     const catList = [...byCat.entries()].sort((a, b) => b[1] - a[1]);
@@ -856,7 +867,7 @@ export const reports = {
       const { state } = ctx;
       const lines = ['نوع رکورد,تاریخ,شرح,طرف حساب,مبلغ'];
       state.txns.forEach((t) => lines.push([t.type, isoToJalali(t.date), t.cat || t.note || '', contactName(state, t.contactId), num(t.amount)].map(csvCell).join(',')));
-      state.invoices.forEach((i) => lines.push([`فاکتور ${i.kind}`, isoToJalali(i.date), `#${i.no}`, contactName(state, i.contactId), invoiceProfit(i, state.products)].map(csvCell).join(',')));
+      state.invoices.forEach((i) => lines.push([`فاکتور ${i.kind}`, isoToJalali(i.date), `#${i.no}`, contactName(state, i.contactId), invoiceTotal(i)].map(csvCell).join(',')));
       download(`hesabyar-full-${isoToJalali(todayIso()).replace(/\//g, '-')}.csv`, lines.join('\n'), 'text/csv;charset=utf-8');
       toast('خروجی آماده شد');
     });
@@ -889,14 +900,20 @@ export const settings = {
             </div>
             ${'<label class="check"><input type="checkbox" name="addNewFromPurchase"' + (s.addNewFromPurchase ? ' checked' : '') + ' /> <span>کالاهای فاکتور خرید به صورت پیش‌فرض به لیست محصولات اضافه شود</span></label>'}
             ${'<label class="check"><input type="checkbox" name="shopReserveStock"' + (s.shopReserveStock !== false ? ' checked' : '') + ' /> <span>با ثبت سفارش در سایت، موجودی کالا بلافاصله کم شود</span></label>'}
-            <div class="cluster" style="margin-top:var(--sp-4)"><button type="button" class="btn btn-primary" id="save-settings">ذخیره تنظیمات</button></div>
+            ${'<label class="check"><input type="checkbox" name="chequeNotify"' + (s.chequeNotify !== false ? ' checked' : '') + ' /> <span>یادآور نوتیفیکیشن روزانه برای چک‌های نزدیک سررسید</span></label>'}
+            <div class="cluster" style="margin-top:var(--sp-4)">
+              <button type="button" class="btn btn-primary" id="save-settings">ذخیره تنظیمات</button>
+              ${notifySupported() ? `<button type="button" class="btn" id="test-notify">${notifyPermission() === 'granted' ? 'آزمایش اعلان چک' : 'فعال‌سازی اعلان مرورگر'}</button>` : ''}
+            </div>
             </form>`,
           })}
           ${card({
             title: 'پشتیبان‌گیری و داده‌ها',
-            body: `<p class="small muted">داده‌ها روی سرور ذخیره می‌شوند؛ با این دکمه می‌توانید یک نسخه کامل روی گوشی/کامپیوتر ذخیره کنید.</p>
+            body: `<p class="small muted">داده‌ها روی سرور ذخیره می‌شوند؛ با این دکمه‌ها می‌توانید نسخه کامل بگیرید یا فایل پشتیبان قبلی را بازیابی کنید.</p>
+              <input type="file" id="restore-file" accept=".json,application/json" class="is-hidden" />
               <div class="cluster">
                 <button class="btn" id="backup">دانلود پشتیبان کامل</button>
+                <button class="btn" id="restore">بازیابی از پشتیبان</button>
                 <button class="btn" id="force-sync">همگام‌سازی کامل مجدد</button>
                 <button class="btn btn-danger" id="wipe">پاک کردن همه داده‌ها</button>
               </div>`,
@@ -949,9 +966,24 @@ export const settings = {
         }
       }
 
+      if (e.target.closest('#test-notify')) {
+        const perm = await requestNotifyPermission();
+        if (perm !== 'granted') {
+          toast('اجازهٔ اعلان مرورگر داده نشد.', 'red');
+          return;
+        }
+        runChequeReminder(ctx.state, { force: true });
+        toast('اعلان چک ارسال شد', 'green');
+        ctx.refresh();
+      }
+
+      if (e.target.closest('#restore')) {
+        $('#restore-file', root)?.click();
+      }
+
       if (e.target.closest('#force-sync')) {
-        await dataStore.bootstrap();
-        toast('همگام‌سازی کامل انجام شد', 'green');
+        const ok = await dataStore.bootstrap();
+        toast(ok ? 'همگام‌سازی کامل انجام شد' : 'اتصال اینترنت برقرار نیست', ok ? 'green' : 'red');
       }
 
       if (e.target.closest('#wipe') && await confirmDialog({
@@ -965,7 +997,26 @@ export const settings = {
         toast('داده‌ها پاک شد');
       }
     });
+
+    $('#restore-file', root)?.addEventListener('change', async (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      e.target.value = '';
+      const ok = await confirmDialog({
+        title: 'بازیابی فایل پشتیبان؟',
+        message: 'رکوردهای فایل پشتیبان روی داده‌های فعلی ادغام و با سرور همگام می‌شوند.',
+        confirmLabel: 'بازیابی کن',
+        danger: false,
+      });
+      if (!ok) return;
+      try {
+        const text = await file.text();
+        const count = dataStore.restoreBackup(text);
+        toast(`${faNum(count)} رکورد بازیابی و در صف همگام‌سازی قرار گرفت`, 'green');
+        ctx.refresh();
+      } catch (err) {
+        toast(err?.message || 'فایل پشتیبان معتبر نیست.', 'red');
+      }
+    });
   },
 };
-
-export const _refs = { MONTHS, auth, invoiceBalance };

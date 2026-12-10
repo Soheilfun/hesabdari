@@ -7,7 +7,20 @@ Hardware Store Accounting Software — A cross-platform web app (mobile and desk
 * Offline-ready with auto-sync; pending entries queue automatically whenever the network drops
 * Installable as a mobile PWA, dark mode support, fully mobile-optimized
 
+<<<<<<< HEAD
 ---
+=======
+## تازه‌های ۲.۰.۱ بتا — ورود گروهی پیشرفته و اصلاحات جامع
+
+- **ورود گروهی کالا با دو حالت کامل**:
+  - **حالت لیست سریع**: انتخاب دلخواه ستون‌های ورودی (نام، قیمت فروش، خرید، موجودی، حداقل، واحد، محل) و حرکت سریع با کلید **Space** (اسپیس هوشمند در فیلد متنی / یک اسپیس در همه خانه‌ها) و ساخت خودکار ردیف بعدی.
+  - **فایل اکسل واقعی (`.xlsx`)**: خواندن مستقیم فایل اکسل بدون نیاز به تبدیل دستی به CSV، تشخیص خودکار و نگاشت ستون‌ها، دانلود فایل نمونه اکسل منظم راست‌به‌چپ (`.xlsx`) و امکان انتقال ردیف‌های اکسل به حالت لیست برای ویرایش.
+- **منوی کامل موبایل**: دکمهٔ «منو» در نوار پایین موبایل برای دسترسی به همهٔ ۱۳ بخش برنامه همراه با نشانگر سفارش‌های سایت و چک‌ها.
+- **امنیت و همگام‌سازی**: محدودسازی نرخ درخواست (Rate Limit) روی ورود و ثبت سفارش عمومی، کنترل موجودی و `shopHidden` سمت سرور، جلوگیری از فروش هم‌زمان بیش از موجودی، و حل کامل باگ اختلاف ساعت دستگاه‌ها (`synced_at`) به همراه پشتیبان IndexedDB.
+- **اصلاحات حسابداری و پایداری**: اصلاح پاس کردن چک متصل به فاکتور، همگام‌سازی `accrual` هنگام ویرایش فاکتور، کسر مرجوعی فروش در سود ماهانه و گزارش‌ها، هماهنگی `receivable`/`payable` با علی‌الحساب، همگام‌سازی کامل ابزارهای دستیار هوشمند، لغو و برگشت موجودی سفارش‌های سایت، قابلیت بازیابی پشتیبان JSON و فعال‌سازی یادآور نوتیفیکیشن چک.
+
+## تازه‌های ۲.۰ بتا — طراحی تازه
+>>>>>>> 83698d1 (>> >> vorod gorohi fixed)
 
 **What's New in 2.0 Beta — Design Refresh**
 
@@ -56,7 +69,11 @@ Hardware Store Accounting Software — A cross-platform web app (mobile and desk
 * Resolved double-deduction bug when converting pending orders to final sales invoices.
 * Disabled `/api/shop/catalog` edge caching to guarantee real-time customer pricing and availability.
 
+<<<<<<< HEAD
 ---
+=======
+## تازه‌های ۱.۷ بتا (دستیار هوشمند و موبایل)
+>>>>>>> 83698d1 (>> >> vorod gorohi fixed)
 
 **What's New in 1.8 Beta**
 
@@ -113,6 +130,7 @@ Hardware Store Accounting Software — A cross-platform web app (mobile and desk
 │  ├─ sw.js                   ← Service worker offline asset cache
 │  ├─ assets/app.css          ← Core design tokens, layout, print styles
 │  └─ js/
+<<<<<<< HEAD
 │     ├─ core.js             ← Jalali date utils, number formatting, ledger logic
 │     ├─ data.js             ← API fetch wrapper, offline queue, sync loop
 │     ├─ ui.js               ← Modals, sheets, notifications, UI components
@@ -121,6 +139,19 @@ Hardware Store Accounting Software — A cross-platform web app (mobile and desk
 │     ├─ views-sales.js      ← Dashboard, invoice builders, catalog views
 │     ├─ views-finance.js    ← Banking, accounts, checkbooks, reports
 │     └─ app.js              ← Router, lifecycle events, search, theme toggles
+=======
+│     ├─ core.js             ← تقویم شمسی، قالب اعداد، منطق حسابداری
+│     ├─ data.js             ← کلاینت API، مخزن داده، صف آفلاین، موتور سینک
+│     ├─ ui.js               ← کارت، جدول، کشو، دیالوگ، اعلان
+│     ├─ agent.js            ← ابزارهای دستیار و حلقه گفت‌وگو
+│     ├─ views-chat.js       ← صفحه دستیار هوشمند
+│     ├─ views-sales.js      ← داشبورد، فاکتورها، کالاها، ورود گروهی
+│     ├─ views-finance.js    ← مالی، چک، بودجه، اسناد، گزارش، تنظیمات
+│     ├─ views-shop.js       ← سفارش‌های ویترین سایت
+│     ├─ xlsx.js             ← خواندن و ساخت فایل واقعی اکسل (.xlsx)
+│     ├─ notify.js           ← یادآور نوتیفیکیشن چک‌ها
+│     └─ app.js              ← ورود، مسیریابی، منو، جست‌وجو، تم
+>>>>>>> 83698d1 (>> >> vorod gorohi fixed)
 ├─ src/
 │  ├─ worker.js               ← Cloudflare Worker entry point
 │  ├─ api.js                 ← Authentication, batch sync, backup exports
@@ -151,11 +182,18 @@ Copy the generated `database_id` value and insert it into `wrangler.toml` under 
 **2) Schema Execution**
 
 ```bash
+<<<<<<< HEAD
 npx wrangler d1 execute hesabyar --remote --file=./schema.sql
 
 ```
 
 **3) Environment Variables**
+=======
+npx wrangler d1 execute hesabyar2 --remote --file=./schema.sql
+```
+
+### ۳) تنظیم متغیرها
+>>>>>>> 83698d1 (>> >> vorod gorohi fixed)
 
 Configure via Cloudflare Dashboard → Workers & Pages → hesabyar → Settings → Variables and Secrets:
 
@@ -182,7 +220,14 @@ npx wrangler deploy
 
 **AI Assistant Architecture**
 
+<<<<<<< HEAD
 Prompt examples:
+=======
+- «۱۰ عدد پیچ خودکار ۴۰ فروختم به رضایی، فاکتور بزن»
+- «قیمت فروش کالاهای پیچ و مهره را ۱۰ درصد زیاد کن»
+- «این ماه چقدر سود کردم؟»
+- «چک‌های دو هفته آینده»
+>>>>>>> 83698d1 (>> >> vorod gorohi fixed)
 
 * "Sold 10 units of 40mm sheet metal screws to Rezaei; issue an invoice."
 * "Increase the retail price of nuts and bolts by 10%."
@@ -200,6 +245,7 @@ System guardrails:
 
 **API Reference**
 
+<<<<<<< HEAD
 | Endpoint | Method | Description |
 | --- | --- | --- |
 | `/api/auth/login` | POST | Authenticate via shared secret and issue a 30-day session token. |
@@ -209,6 +255,9 @@ System guardrails:
 | `/api/chat` | POST | Secure proxy to downstream LLM backends (authenticated). |
 | `/api/export` | GET | Generate a raw JSON dump of the entire tenant database. |
 | `/api/reset` | POST | Database wipe endpoint; requires payload `{"confirm":"DELETE"}`. |
+=======
+تنظیمات → «دانلود پشتیبان کامل» یک فایل JSON از همه داده‌ها می‌گیرد (و با «بازیابی از پشتیبان» می‌توانید آن را برگردانید). پیشنهاد: روزی یک بار قبل از بستن مغازه.
+>>>>>>> 83698d1 (>> >> vorod gorohi fixed)
 
 ---
 

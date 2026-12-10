@@ -70,6 +70,14 @@ export const todayIso = () => {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 };
 
+/** تبدیل timestamp (میلی‌ثانیه) به تاریخ محلی ISO (YYYY-MM-DD) */
+export const tsToLocalIso = (ts) => {
+  const n = Number(ts);
+  if (!Number.isFinite(n) || n <= 0) return todayIso();
+  const d = new Date(n);
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+};
+
 export const jParts = (iso) => {
   const parts = String(iso || '').split('-').map(Number);
   const [y, m, d] = parts;
@@ -202,7 +210,6 @@ export const debounce = (fn, wait = 250) => {
 export const EXPENSE_CATS = ['خرید کالا', 'اجاره مغازه', 'حقوق و دستمزد', 'قبوض (آب، برق، گاز، تلفن)', 'حمل و نقل', 'تبلیغات', 'مالیات و عوارض', 'بیمه', 'تجهیزات و تعمیرات', 'لوازم مصرفی مغازه', 'کارمزد بانکی', 'برداشت شخصی', 'پرداخت چک', 'متفرقه'];
 export const INCOME_CATS = ['فروش کالا', 'خدمات و تعمیرات', 'تخفیف خرید از تأمین‌کننده', 'آورده نقدی مالک', 'وصول چک', 'سایر درآمد'];
 export const UNITS = ['عدد', 'بسته', 'متر', 'کیلوگرم', 'جفت', 'حلقه', 'لیتر'];
-export const PRODUCT_CATS = ['ابزار برقی', 'ابزار دستی', 'یراق و قفل', 'پیچ و مهره', 'لوازم برقی و سیم', 'لوله و اتصالات', 'رنگ و چسب', 'ایمنی و حفاظت', 'مواد مصرفی'];
 export const PAY_METHODS = ['نقد', 'کارتخوان', 'کارت به کارت', 'انتقال بانکی', 'چک', 'اعتباری'];
 export const ACCOUNT_TYPES = ['صندوق مغازه', 'حساب بانکی', 'کیف پول دیجیتال', 'سایر'];
 export const CONTACT_ROLES = ['مشتری', 'تأمین‌کننده', 'هر دو'];
@@ -263,6 +270,8 @@ export function accountBalance(accountId, state) {
   if (!account) return 0;
   let balance = num(account.opening);
   for (const t of state.txns) {
+    // تراکنش تعهدی (نسیه) روی موجودی صندوق و بانک اثر ندارد
+    if (t.accrual) continue;
     if (t.type === 'درآمد' && t.accountId === accountId) balance += num(t.amount);
     if (t.type === 'هزینه' && t.accountId === accountId) balance -= num(t.amount);
     if (t.type === 'انتقال') {
@@ -281,15 +290,38 @@ export const lowStock = (state) => state.products.filter((p) => num(p.stock) <= 
 const RECEIVABLE_SIGN = { 'فروش': 1, 'مرجوعی فروش': -1 };
 const PAYABLE_SIGN = { 'خرید': 1, 'مرجوعی خرید': -1 };
 
-export const receivable = (state) => sum(
-  state.invoices.filter((i) => RECEIVABLE_SIGN[i.kind]),
-  (i) => RECEIVABLE_SIGN[i.kind] * invoiceBalance(i, state.txns),
-);
+function unlinkedInvoiceTotals(state) {
+  const known = new Set((state.contacts || []).map((c) => c.id));
+  let rec = 0;
+  let pay = 0;
+  for (const inv of state.invoices || []) {
+    if (inv.contactId && known.has(inv.contactId)) continue;
+    const bal = invoiceBalance(inv, state.txns || []);
+    if (RECEIVABLE_SIGN[inv.kind]) rec += RECEIVABLE_SIGN[inv.kind] * bal;
+    if (PAYABLE_SIGN[inv.kind]) pay += PAYABLE_SIGN[inv.kind] * bal;
+  }
+  return { rec, pay };
+}
 
-export const payable = (state) => sum(
-  state.invoices.filter((i) => PAYABLE_SIGN[i.kind]),
-  (i) => PAYABLE_SIGN[i.kind] * invoiceBalance(i, state.txns),
-);
+/** جمع طلب از مشتریان (هماهنگ با مانده طرف حساب‌ها + فاکتورهای متفرقه) */
+export function receivable(state) {
+  let total = unlinkedInvoiceTotals(state).rec;
+  for (const c of state.contacts || []) {
+    const b = contactBalance(state, c.id);
+    if (b > 0) total += b;
+  }
+  return Math.max(0, total);
+}
+
+/** جمع بدهی به تأمین‌کنندگان (هماهنگ با مانده طرف حساب‌ها + فاکتورهای متفرقه) */
+export function payable(state) {
+  let total = unlinkedInvoiceTotals(state).pay;
+  for (const c of state.contacts || []) {
+    const b = contactBalance(state, c.id);
+    if (b < 0) total += -b;
+  }
+  return Math.max(0, total);
+}
 
 export const monthTxns = (state, key) => state.txns.filter((t) => monthKey(t.date) === key);
 // «تسویه» جابه‌جایی طلب/بدهی است، نه درآمد یا هزینهٔ تازه؛ پس در جمع ماه شمرده نمی‌شود
@@ -298,9 +330,11 @@ export const isLedgerExpense = (t) => t.type === 'هزینه' && !t.settle;
 export const monthIncome = (state, key) => sum(monthTxns(state, key).filter(isLedgerIncome), (t) => t.amount);
 export const monthExpense = (state, key) => sum(monthTxns(state, key).filter(isLedgerExpense), (t) => t.amount);
 
+export const SALES_SIGN = { 'فروش': 1, 'مرجوعی فروش': -1 };
+
 export const monthSalesProfit = (state, key) => sum(
-  state.invoices.filter((i) => i.kind === 'فروش' && monthKey(i.date) === key),
-  (i) => invoiceProfit(i, state.products),
+  state.invoices.filter((i) => SALES_SIGN[i.kind] && monthKey(i.date) === key),
+  (i) => SALES_SIGN[i.kind] * invoiceProfit(i, state.products),
 );
 
 export const openCheques = (state, kind) =>
@@ -336,8 +370,6 @@ export function monthDays(key) {
 export const dayTxns = (state, iso) => state.txns.filter((t) => t.date === iso);
 export const dayIncome = (state, iso) => sum(dayTxns(state, iso).filter(isLedgerIncome), (t) => t.amount);
 export const dayExpense = (state, iso) => sum(dayTxns(state, iso).filter(isLedgerExpense), (t) => t.amount);
-
-const SALES_SIGN = { 'فروش': 1, 'مرجوعی فروش': -1 };
 
 /** خلاصهٔ فروش یک روز: مبلغ، تعداد فاکتور، تعداد قلم، وصولی نقدی و سود */
 export function daySales(state, iso) {

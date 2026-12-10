@@ -28,7 +28,7 @@ const TOOL_LABELS = {
   top_products: 'پرفروش‌ها',
   list_budgets: 'بودجه',
   find_docs: 'جست‌وجوی اسناد',
-  get_settings: 'خواندن تنطیمات',
+  get_settings: 'خواندن تنظیمات',
   save_product: 'ثبت کالا',
   bulk_add_products: 'ثبت گروهی کالا',
   bump_prices: 'تغییر قیمت‌ها',
@@ -42,7 +42,7 @@ const TOOL_LABELS = {
   set_cheque_status: 'تغییر وضعیت چک',
   set_budget: 'تعیین بودجه',
   save_doc: 'ثبت سند',
-  update_settings: 'تغییر تنطیمات',
+  update_settings: 'تغییر تنظیمات',
   delete_item: 'حذف رکورد',
 };
 
@@ -130,7 +130,7 @@ function askConfirm(root, { name, preview, danger }) {
     };
     wrap.querySelector('[data-yes]').addEventListener('click', () => finish(true));
     wrap.querySelector('[data-no]').addEventListener('click', () => finish(false));
-    wrap.querySelector('[data-yes]').focus();
+    wrap.querySelector(danger ? '[data-no]' : '[data-yes]').focus();
   });
 }
 
@@ -208,6 +208,7 @@ export const chat = {
   title: 'دستیار هوشمند',
   subtitle: () => 'فارسی بنویسید؛ دستیار داده‌های مغازه را می‌خواند و با تأیید شما ثبت می‌کند',
   actions: () => '<button class="btn" data-new-chat>گفت‌وگوی تازه</button>',
+  isBusy: () => busy,
 
   render() {
     return `

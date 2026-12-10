@@ -1,14 +1,15 @@
 /**
- * app.js — پوسته برنامه: ورود، مسیریابی، منو، جستوجو، تم و نشانگر همگام‌سازی.
+ * app.js — پوسته برنامه: ورود، مسیریابی، منو (دسکتاپ و موبایل)، جست‌وجو، تم و نشانگر همگام‌سازی.
  */
 
 import { api, auth, store } from './data.js';
-import { $, $$, confirmDialog, icon, toast } from './ui.js';
+import { $, closeDrawer, confirmDialog, icon, openDrawer, toast } from './ui.js';
 import { debounce, esc, faNum } from './core.js';
 import { bulk, dashboard, invoices, products } from './views-sales.js';
 import { accounts, budgets, cheques, contacts, docs, money_, reports, settings } from './views-finance.js';
 import { chat } from './views-chat.js';
 import { orders } from './views-shop.js';
+import { runChequeReminder } from './notify.js';
 
 /* ------------------------------- تعریف صفحات ------------------------------- */
 
@@ -51,7 +52,7 @@ const NAV = [
   },
 ];
 
-const MOBILE_TABS = ['dashboard', 'invoices', 'chat', 'products', 'settings'];
+const MOBILE_PRIMARY_TABS = ['dashboard', 'invoices', 'products', 'chat'];
 
 /* --------------------------------- وضعیت --------------------------------- */
 
@@ -78,10 +79,45 @@ const ctx = {
   refresh: () => render(),
 };
 
+/* ------------------------------- منوی موبایل ------------------------------- */
+
+function openMobileMenu() {
+  const state = store.state;
+  const body = NAV.map((group) => `
+    <div class="mobile-menu-group">
+      <div class="mobile-menu-label">${esc(group.label)}</div>
+      <div class="mobile-menu-grid">
+        ${group.items.map((item) => {
+          const count = item.badge?.(state) || 0;
+          return `<button type="button" class="mobile-menu-item${item.key === ui.route ? ' is-active' : ''}" data-menu-route="${item.key}">
+            <span class="ico">${icon(item.icon, 20)}</span>
+            <span class="txt">${esc(item.label)}</span>
+            ${count ? `<span class="badge">${faNum(count)}</span>` : ''}
+          </button>`;
+        }).join('')}
+      </div>
+    </div>`).join('');
+
+  openDrawer({
+    title: 'همهٔ بخش‌های برنامه',
+    body,
+    onMount(form) {
+      form.addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-menu-route]');
+        if (!btn) return;
+        closeDrawer();
+        writeHash(btn.dataset.menuRoute);
+      });
+    },
+  });
+}
+
 /* ------------------------------- رندر پوسته ------------------------------- */
 
 function renderNav() {
   const state = store.state;
+  const allItems = NAV.flatMap((g) => g.items);
+
   $('#nav').innerHTML = NAV.map((group) => `
     <div class="nav-group">
       <div class="label">${esc(group.label)}</div>
@@ -95,11 +131,19 @@ function renderNav() {
       }).join('')}
     </div>`).join('');
 
-  $('#tabbar').innerHTML = MOBILE_TABS.map((key) => {
-    const item = NAV.flatMap((g) => g.items).find((i) => i.key === key);
+  const moreBadge = allItems
+    .filter((i) => !MOBILE_PRIMARY_TABS.includes(i.key))
+    .reduce((sum, i) => sum + (i.badge?.(state) || 0), 0);
+  const moreActive = !MOBILE_PRIMARY_TABS.includes(ui.route);
+
+  $('#tabbar').innerHTML = MOBILE_PRIMARY_TABS.map((key) => {
+    const item = allItems.find((i) => i.key === key);
     return `<button type="button" data-route="${key}"${key === ui.route ? ' aria-current="page"' : ''}>
       <span class="ico">${icon(item.icon, 19)}</span><span>${esc(item.label)}</span></button>`;
-  }).join('');
+  }).join('') + `<button type="button" data-more-menu${moreActive ? ' aria-current="page"' : ''}>
+    <span class="ico">${icon('menu', 19)}${moreBadge ? `<span class="tab-badge">${faNum(moreBadge)}</span>` : ''}</span>
+    <span>منو</span>
+  </button>`;
 
   $('#brand-name').textContent = state.settings.shop || 'حساب‌یار';
   $('#brand-sub').textContent = state.settings.owner || 'حسابداری مغازه';
@@ -122,8 +166,6 @@ function render() {
       <div id="view-root">${view.render(ctx)}</div>
     </div>`;
 
-  // دامنه رویدادهای هر صفحه شامل دکمه‌های سرصفحه هم می‌شود؛ این عنصر در هر
-  // رندر از نو ساخته می‌شود، پس نه دکمه‌ای بی‌اثر می‌ماند و نه لیسنری انباشته می‌شود.
   view.mount?.($('.page-inner', page), ctx);
 
   renderNav();
@@ -165,12 +207,16 @@ function showGate(message = '') {
   $('#gate-pass').focus();
 }
 
-async function showApp() {
+async function showApp({ skipSync = false } = {}) {
   $('#gate').classList.add('is-hidden');
   $('#app').classList.remove('is-hidden');
   render();
-  await store.sync({ full: !store.state.products.length && !store.state.invoices.length });
-  render();
+  if (!skipSync) {
+    await store.sync({ full: !store.state.products.length && !store.state.invoices.length });
+    render();
+  }
+  seenOrderIds = new Set((store.state.orders || []).map((o) => o.id));
+  runChequeReminder(store.state);
 }
 
 /* --------------------------------- راه‌اندازی --------------------------------- */
@@ -179,6 +225,7 @@ function bindShell() {
   document.addEventListener('click', (e) => {
     const nav = e.target.closest('[data-route]');
     if (nav) writeHash(nav.dataset.route);
+    if (e.target.closest('[data-more-menu]')) openMobileMenu();
   });
 
   // رفتارهای مشترک صفحه — یک‌بار ثبت می‌شود، نه در هر رندر
@@ -210,6 +257,7 @@ function bindShell() {
       if (!ok) { store.sync(); return; }
     }
     auth.token = '';
+    seenOrderIds = null;
     store.clearLocal();
     showGate('از حساب خارج شدید.');
   });
@@ -217,7 +265,6 @@ function bindShell() {
   $('#sync-chip').addEventListener('click', () => store.sync());
 
   $('#global-search').addEventListener('input', debounce((e) => {
-    // کادر جست‌وجو بیرون از ناحیه رندر است؛ دست زدن به مقدار آن نشانگر تایپ را می‌پراند
     ui.query = e.target.value.trim();
     render();
   }, 250));
@@ -234,10 +281,14 @@ function bindShell() {
   store.addEventListener('change', debounce(() => {
     if ($('#app').classList.contains('is-hidden')) return;
     announceNewOrders();
-    if ($('.scrim') || $('.dialog-scrim')) { renderNav(); return; } // هنگام باز بودن فرم فقط منو به‌روز شود
+    // هنگام باز بودن کشو یا در میانهٔ اجرای ابزارهای دستیار، DOM صفحه بازنویسی نمی‌شود
+    if ($('.scrim') || $('.dialog-scrim') || (ui.route === 'chat' && chat.isBusy?.())) {
+      renderNav();
+      return;
+    }
     render();
   }, 120));
-  store.addEventListener('unauthorized', () => { auth.token = ''; showGate('ورود منقضی شده است؛ دوباره وارد شوید.'); });
+  store.addEventListener('unauthorized', () => { auth.token = ''; seenOrderIds = null; showGate('ورود منقضی شده است؛ دوباره وارد شوید.'); });
 }
 
 function bindGate() {
@@ -254,7 +305,7 @@ function bindGate() {
       $('#gate-pass').value = '';
       $('#gate-error').textContent = '';
       await store.bootstrap();
-      await showApp();
+      await showApp({ skipSync: true });
       toast('خوش آمدید', 'green');
     } catch (err) {
       $('#gate-error').textContent = err.status === 401 ? 'رمز عبور نادرست است.' : (err.message || 'خطا در اتصال به سرور.');
@@ -266,6 +317,7 @@ function bindGate() {
 }
 
 async function boot() {
+  await store.ready;
   readHash();
   bindShell();
   bindGate();
@@ -287,5 +339,3 @@ if ('serviceWorker' in navigator) {
 }
 
 boot();
-
-void $$;

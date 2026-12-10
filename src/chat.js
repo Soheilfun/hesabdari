@@ -46,6 +46,8 @@ function toOpenAiMessages(contents, systemInstruction) {
 
   let pending = []; // فراخوانی‌های منتظر پاسخ: { id, name, used }
   let counter = 0;
+  // فرمت ۹ کاراکتر الفبایی-عددی با Mistral و همه سرویس‌های سازگار با OpenAI هماهنگ است
+  const nextCallId = () => `c${String(++counter).padStart(8, '0')}`;
 
   for (const item of contents) {
     const parts = item.parts || [];
@@ -60,7 +62,7 @@ function toOpenAiMessages(contents, systemInstruction) {
         if (match) match.used = true;
         messages.push({
           role: 'tool',
-          tool_call_id: match ? match.id : `call_${counter++}`,
+          tool_call_id: match ? match.id : nextCallId(),
           name,
           content: JSON.stringify(part.functionResponse.response ?? {}),
         });
@@ -72,7 +74,7 @@ function toOpenAiMessages(contents, systemInstruction) {
       const message = { role: 'assistant', content: text || '' };
       if (calls.length) {
         pending = calls.map((part) => ({
-          id: `call_${counter++}`,
+          id: nextCallId(),
           name: part.functionCall.name,
           used: false,
         }));
@@ -212,7 +214,7 @@ export async function handleChat(request, env) {
   const geminiKey = env.GEMINI_API_KEY || '';
 
   if (!openAiKey && !geminiKey) {
-    return fail(503, 'chat_not_configured', 'کلید هوش مصنوعی تنطیم نشده است. در تنطیمات Worker یک Secret به نام AI_API_KEY بسازید.');
+    return fail(503, 'chat_not_configured', 'کلید هوش مصنوعی تنظیم نشده است. در تنظیمات Worker یک Secret به نام AI_API_KEY بسازید.');
   }
 
   let body;

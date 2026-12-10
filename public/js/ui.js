@@ -65,6 +65,7 @@ const PATHS = {
   clock: '<circle cx="12" cy="12" r="8.6"/><path d="M12 7.2V12l3.2 2"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   filter: '<path d="M3.6 5.4h16.8l-6.4 7.6v6.2l-4-2v-4.2Z"/>',
+  menu: '<path d="M4 6.5h16M4 12h16M4 17.5h16"/>',
 };
 
 export const icon = (name, size = 18) =>
@@ -218,7 +219,7 @@ export function openDrawer({ title, body, submitLabel = 'ذخیره', extraActio
       const fields = $$('input, select, textarea', form).filter((el) => !el.disabled && el.type !== 'hidden');
       const index = fields.indexOf(e.target);
       if (index > -1 && index < fields.length - 1) fields[index + 1].focus();
-      else submit();
+      else if (onSubmit) submit();
     }
   });
   scrim.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeDrawer(); });
@@ -257,7 +258,8 @@ export function confirmDialog({ title, message, confirmLabel = 'حذف', danger 
     });
     scrim.addEventListener('keydown', (e) => { if (e.key === 'Escape') done(false); });
     document.body.appendChild(scrim);
-    $('[data-yes]', scrim).focus();
+    // در عملیات خطرناک (حذف)، فوکوس روی «انصراف» است تا Enter تصادفی داده را پاک نکند
+    $(danger ? '[data-no]' : '[data-yes]', scrim).focus();
   });
 }
 
@@ -281,7 +283,10 @@ export function toast(message, tone = '') {
 /* -------------------------------- دانلود -------------------------------- */
 
 export function download(filename, content, type = 'application/json;charset=utf-8') {
-  const blob = new Blob(['\ufeff', content], { type });
+  const parts = content instanceof Blob || content instanceof Uint8Array || content instanceof ArrayBuffer
+    ? [content]
+    : (/json/i.test(type) ? [content] : ['\ufeff', content]);
+  const blob = new Blob(parts, { type });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
