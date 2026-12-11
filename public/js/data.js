@@ -86,6 +86,7 @@ function openIdb() {
       };
       req.onsuccess = () => resolve(req.result);
       req.onerror = () => resolve(null);
+      req.onblocked = () => resolve(null);
     } catch {
       resolve(null);
     }
@@ -205,7 +206,11 @@ class Store extends EventTarget {
     this._batchDirty = false;
     this._resyncRequested = false;
     this._hydrateFromCache();
-    this.ready = this._hydrateFromIdb();
+    // حداکثر ۱.۵ ثانیه منتظر IndexedDB می‌ماند تا در مرورگرهای محدود صفحه هرگز قفل نشود
+    this.ready = Promise.race([
+      this._hydrateFromIdb(),
+      new Promise((r) => setTimeout(r, 1500)),
+    ]);
   }
 
   /* ------------------------------ وضعیت ------------------------------ */
