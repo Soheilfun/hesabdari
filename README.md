@@ -4,6 +4,7 @@ Hardware Store Accounting Software — A cross-platform web app (mobile and desk
 
 * Persian (Solar Hijri) calendar, Persian numerals, Toman currency, and RTL layout
 * Server-side database (D1); browser storage acts solely as an offline cache
+* 
 * Offline-ready with auto-sync; pending entries queue automatically whenever the network drops
 * Installable as a mobile PWA, dark mode support, fully mobile-optimized
 
