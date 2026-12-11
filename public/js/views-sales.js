@@ -1330,7 +1330,7 @@ function sheetRowHtml(row, rowIdx, fields, margin) {
     }
     const ph = f.key === 'buy' && autoBuyHint ? autoBuyHint : (rowIdx === 0 ? f.placeholder : '');
     return `<td class="xl-td${f.numeric ? ' is-num' : ''}" data-col="${colIdx}" data-key="${f.key}">
-      <input class="xl-input${f.numeric ? ' nums' : ''}" data-r="${rowIdx}" data-c="${colIdx}" data-field="${f.key}"${f.numeric ? ' inputmode="decimal"' : ''} value="${esc(val)}" placeholder="${esc(ph)}" autocomplete="off" spellcheck="false" aria-label="${esc(f.label)} ردیف ${rowIdx + 1}" />
+      <input class="xl-input${f.numeric ? ' nums' : ''}" data-r="${rowIdx}" data-c="${colIdx}" data-field="${f.key}"${f.numeric ? ' inputmode="decimal"' : ''} enterkeyhint="next" value="${esc(val)}" placeholder="${esc(ph)}" autocomplete="off" spellcheck="false" aria-label="${esc(f.label)} ردیف ${rowIdx + 1}" />
     </td>`;
   }).join('');
 
@@ -1430,8 +1430,8 @@ export const bulk = {
           <span class="xl-col-label" id="xl-active-label">${esc(fields[0]?.label || 'نام کالا')}</span>
           <span class="xl-hint small muted">
             ${bulkState.spaceMode === 'always'
-              ? 'Space / Tab: سلول بعدی • Enter: ردیف بعدی • Ctrl+V: چسباندن مستقیم از اکسل'
-              : `Space در عدد (و ۲ اسپیس در متن) یا Tab: سلول بعدی • Enter: ردیف بعدی • Ctrl+V از اکسل • خرید خالی = ${faNum(margin)}٪ کمتر از فروش`}
+              ? 'Enter / Space / Tab: سلول بعدی • Ctrl+Enter: ردیف بعدی • Ctrl+V: چسباندن مستقیم از اکسل'
+              : `Enter / Tab (و Space در عدد یا ۲ اسپیس در متن): سلول بعدی • Ctrl+Enter: ردیف بعدی • خرید خالی = ${faNum(margin)}٪ کمتر از فروش`}
           </span>
         </div>
 
@@ -1665,11 +1665,17 @@ export const bulk = {
         return;
       }
 
-      // Enter: رفتن مستقیم به اولین خانهٔ ردیف بعدی (ثبت سریع ردیف و پرش به کالای بعد)
+      // Enter: رفتن به سلول بعدی (و در پایان ردیف به ردیف بعدی)؛ Shift+Enter: سلول قبلی؛ Ctrl+Enter: ردیف بعدی
       if (e.key === 'Enter') {
         e.preventDefault();
-        if (e.shiftKey) focusCell(Math.max(0, r - 1), c, { selectAll: true });
-        else focusCell(r + 1, 0, { selectAll: true });
+        if (e.ctrlKey || e.metaKey) {
+          focusCell(r + 1, 0, { selectAll: true });
+        } else if (e.shiftKey) {
+          if (c > 0) focusCell(r, c - 1, { selectAll: true });
+          else if (r > 0) focusCell(r - 1, fList.length - 1, { selectAll: true });
+        } else {
+          focusCell(r, c + 1, { selectAll: true });
+        }
         return;
       }
 
