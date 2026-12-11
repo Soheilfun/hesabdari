@@ -256,7 +256,8 @@ System guardrails:
 | `/api/export` | GET | Generate a raw JSON dump of the entire tenant database. |
 | `/api/reset` | POST | Database wipe endpoint; requires payload `{"confirm":"DELETE"}`. |
 =======
-تنظیمات → «دانلود پشتیبان کامل» یک فایل JSON از همه داده‌ها می‌گیرد (و با «بازیابی از پشتیبان» می‌توانید آن را برگردانید). پیشنهاد: روزی یک بار قبل از بستن مغازه.
+تنظیمات → «دانلود پشتیبان کامل» یک فایل JSON از همه داده‌ها می‌گیرد (و با «بازیابی از پشتیبان» می‌توانید آن را برگردانید). پیشنهاد: روزی یک بار قبل از بستن مغازه
+.
 >>>>>>> 83698d1 (>> >> vorod gorohi fixed)
 
 ---
