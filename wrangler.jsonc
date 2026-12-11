@@ -1,6 +1,6 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "hesabdari",
+  "name": "hesabyar",
   "compatibility_date": "2026-07-27",
   "observability": {
     "enabled": true
