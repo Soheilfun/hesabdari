@@ -14,3 +14,6 @@ database_id = "7e883752-9059-42e7-90b5-12e5d0888a9d"
 [observability.logs]
 enabled = true
 invocation_logs = true
+
+[vars]
+EMAIL_FROM = "auth@xevora.ir"
