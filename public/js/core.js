@@ -211,7 +211,56 @@ export const EXPENSE_CATS = ['خرید کالا', 'اجاره مغازه', 'حق
 export const INCOME_CATS = ['فروش کالا', 'خدمات و تعمیرات', 'تخفیف خرید از تأمین‌کننده', 'آورده نقدی مالک', 'وصول چک', 'سایر درآمد'];
 export const UNITS = ['عدد', 'بسته', 'متر', 'کیلوگرم', 'جفت', 'حلقه', 'لیتر'];
 export const PAY_METHODS = ['نقد', 'کارتخوان', 'کارت به کارت', 'انتقال بانکی', 'چک', 'اعتباری'];
-export const ACCOUNT_TYPES = ['صندوق مغازه', 'حساب بانکی', 'کیف پول دیجیتال', 'سایر'];
+export const ACCOUNT_TYPES = ['کارت بانکی', 'حساب بانکی', 'صندوق مغازه', 'دستگاه کارتخوان', 'کیف پول دیجیتال', 'سایر'];
+
+export const IRAN_BANKS = [
+  { name: 'بانک ملی', color: 'navy' },
+  { name: 'بانک ملت', color: 'crimson' },
+  { name: 'بانک صادرات', color: 'royal' },
+  { name: 'بانک سپه', color: 'gold' },
+  { name: 'بانک تجارت', color: 'indigo' },
+  { name: 'بانک کشاورزی', color: 'emerald' },
+  { name: 'بانک سامان', color: 'royal' },
+  { name: 'بانک پاسارگاد', color: 'gold' },
+  { name: 'بانک رفاه', color: 'purple' },
+  { name: 'بانک شهر', color: 'crimson' },
+  { name: 'بلوبانک', color: 'royal' },
+  { name: 'بانک پارسیان', color: 'crimson' },
+  { name: 'بانک سینا', color: 'indigo' },
+  { name: 'بانک آینده', color: 'emerald' },
+  { name: 'پست‌بانک', color: 'emerald' },
+  { name: 'صندوق نقدی', color: 'slate' },
+  { name: 'سایر', color: 'slate' },
+];
+
+export const CARD_THEMES = [
+  { v: 'auto', t: 'خودکار (بر اساس بانک)' },
+  { v: 'royal', t: 'آبی رویال' },
+  { v: 'navy', t: 'سرمه‌ای تیره' },
+  { v: 'emerald', t: 'سبز زمردی' },
+  { v: 'gold', t: 'طلایی / کهربایی' },
+  { v: 'crimson', t: 'یاقوتی / زرشکی' },
+  { v: 'indigo', t: 'نیلی' },
+  { v: 'purple', t: 'بنفش' },
+  { v: 'slate', t: 'ذغالی' },
+];
+
+/** قالب‌بندی شماره کارت ۱۶ رقمی به صورت ۴-۴-۴-۴ */
+export function formatCardNumber(raw) {
+  const digits = enDigits(raw || '').replace(/\D/g, '').slice(0, 16);
+  if (!digits) return '';
+  return digits.replace(/(.{4})(?=.)/g, '$1-');
+}
+
+export function cardThemeOf(account) {
+  if (!account) return 'royal';
+  if (account.color && account.color !== 'auto') return account.color;
+  const hit = IRAN_BANKS.find((b) => b.name === account.bank);
+  if (hit) return hit.color;
+  if (account.type === 'صندوق مغازه') return 'emerald';
+  if (account.type === 'دستگاه کارتخوان') return 'indigo';
+  return 'royal';
+}
 export const CONTACT_ROLES = ['مشتری', 'تأمین‌کننده', 'هر دو'];
 export const DOC_TYPES = ['فاکتور رسمی خرید', 'فاکتور رسمی فروش', 'رسید بانکی', 'قرارداد', 'اظهارنامه مالیاتی', 'فیش پرداخت مالیات', 'بیمه', 'اجاره‌نامه', 'سایر'];
 export const INVOICE_KINDS = ['فروش', 'خرید', 'مرجوعی فروش', 'مرجوعی خرید'];
@@ -280,6 +329,72 @@ export function accountBalance(accountId, state) {
     }
   }
   return balance;
+}
+
+/** خلاصهٔ گردش یک کارت یا حساب (واریز، برداشت، تعداد تراکنش و مانده فعلی) */
+export function accountSummary(accountId, state, txnsFilter = null) {
+  const account = byId(state.accounts, accountId);
+  if (!account) return { opening: 0, inTotal: 0, outTotal: 0, net: 0, balance: 0, count: 0 };
+  const list = txnsFilter || state.txns;
+  let inTotal = 0;
+  let outTotal = 0;
+  let count = 0;
+  for (const t of list) {
+    if (t.accrual) continue;
+    if (t.type === 'درآمد' && t.accountId === accountId) { inTotal += num(t.amount); count += 1; }
+    else if (t.type === 'هزینه' && t.accountId === accountId) { outTotal += num(t.amount); count += 1; }
+    else if (t.type === 'انتقال') {
+      if (t.accountId === accountId) { outTotal += num(t.amount); count += 1; }
+      if (t.toAccountId === accountId) { inTotal += num(t.amount); count += 1; }
+    }
+  }
+  return {
+    opening: num(account.opening),
+    inTotal,
+    outTotal,
+    net: inTotal - outTotal,
+    balance: accountBalance(accountId, state),
+    count,
+  };
+}
+
+/**
+ * تفکیک تراکنش‌ها بر اساس دسته‌بندی (کار/موضوع) برای گزارش‌دهی دقیق.
+ * خروجی مرتب‌شده از بیشترین مبلغ: [{ cat, amount, count, share, txns }]
+ */
+export function breakdownByCategory(txns, predicate = isLedgerExpense) {
+  const map = new Map();
+  let total = 0;
+  for (const t of txns || []) {
+    if (!predicate(t)) continue;
+    const cat = String(t.cat || '').trim() || 'متفرقه';
+    const amt = num(t.amount);
+    if (amt <= 0) continue;
+    total += amt;
+    const prev = map.get(cat) || { cat, amount: 0, count: 0, txns: [] };
+    prev.amount += amt;
+    prev.count += 1;
+    prev.txns.push(t);
+    map.set(cat, prev);
+  }
+  const items = [...map.values()]
+    .sort((a, b) => b.amount - a.amount)
+    .map((x) => ({ ...x, share: total > 0 ? (x.amount / total) * 100 : 0 }));
+  return { total, items };
+}
+
+/** فیلتر تراکنش‌ها/فاکتورها بر اساس کلید بازه زمانی (ماه مشخص، 3m، 6m، year، all) */
+export function matchPeriod(isoDate, periodKey) {
+  if (!periodKey || periodKey === 'all') return true;
+  const mk = monthKey(isoDate);
+  if (!mk) return false;
+  if (periodKey === '3m') return lastMonthKeys(3).includes(mk);
+  if (periodKey === '6m') return lastMonthKeys(6).includes(mk);
+  if (periodKey === 'year') {
+    const curYear = currentMonthKey().split('-')[0];
+    return mk.startsWith(`${curYear}-`);
+  }
+  return mk === periodKey;
 }
 
 export const cashTotal = (state) => sum(state.accounts, (a) => accountBalance(a.id, state));

@@ -887,6 +887,131 @@ select.xl-input { padding-inline-end: 10px; appearance: auto; -webkit-appearance
   .grid { gap: var(--sp-5); }
 }
 
+/* ===================== کارت‌های بانکی و گزارش‌های پیشرفته ===================== */
+.bank-cards {
+  display: grid; gap: var(--sp-4);
+  grid-template-columns: repeat(auto-fill, minmax(min(310px, 100%), 1fr));
+  margin-bottom: var(--sp-5);
+}
+.bank-card {
+  position: relative; overflow: hidden; border-radius: var(--r-xl);
+  padding: 18px 20px; color: #fff;
+  display: flex; flex-direction: column; gap: 12px;
+  box-shadow: var(--shadow-md);
+  background: linear-gradient(135deg, #4C74FF, #2B59FF 55%, #1632B0);
+  transition: transform .18s var(--ease), box-shadow .2s var(--ease);
+}
+.bank-card::before {
+  content: ""; position: absolute; inset: 0; pointer-events: none;
+  background: radial-gradient(320px 180px at 10% 0%, rgba(255,255,255,.24), transparent 62%),
+              radial-gradient(240px 180px at 100% 100%, rgba(0,0,0,.22), transparent 65%);
+}
+.bank-card > * { position: relative; z-index: 1; }
+.bank-card:hover { transform: translateY(-2px); box-shadow: var(--shadow-lg); }
+.bank-card[data-theme="navy"]    { background: linear-gradient(135deg, #1E3A6D, #122447 58%, #0B1630); }
+.bank-card[data-theme="emerald"] { background: linear-gradient(135deg, #16A874, #0C8357 58%, #07593B); }
+.bank-card[data-theme="gold"]    { background: linear-gradient(135deg, #D9962B, #B87414 58%, #7C4B09); }
+.bank-card[data-theme="crimson"] { background: linear-gradient(135deg, #DA435B, #A91D3A 58%, #6D0F24); }
+.bank-card[data-theme="indigo"]  { background: linear-gradient(135deg, #5658E8, #3737B8 58%, #21207A); }
+.bank-card[data-theme="purple"]  { background: linear-gradient(135deg, #8B4EE8, #632BC0 58%, #3F1785); }
+.bank-card[data-theme="slate"]   { background: linear-gradient(135deg, #4B5568, #2F3747 58%, #1C212C); }
+
+.bank-card-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.bank-card-bank {
+  display: inline-flex; align-items: center; gap: 6px;
+  font-size: .74rem; font-weight: 700; padding: 3px 10px; border-radius: var(--r-pill);
+  background: rgba(255,255,255,.18); backdrop-filter: blur(6px);
+}
+.bank-card-name { font-size: 1.05rem; font-weight: 800; margin-top: 6px; letter-spacing: -.015em; }
+.bank-card-num {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  direction: ltr; text-align: start; font-size: .95rem; font-weight: 600;
+  letter-spacing: .12em; opacity: .94; cursor: pointer;
+  display: inline-flex; align-items: center; gap: 8px;
+  padding: 4px 8px; margin-inline-start: -8px; border-radius: 8px;
+}
+.bank-card-num:hover { background: rgba(255,255,255,.14); }
+.bank-card-bal { font-size: 1.45rem; font-weight: 900; line-height: 1.2; }
+.bank-card-bal small { font-size: .76rem; font-weight: 600; opacity: .82; }
+.bank-card-meta {
+  display: flex; gap: 14px; flex-wrap: wrap;
+  font-size: .78rem; opacity: .9; padding-top: 8px;
+  border-top: 1px solid rgba(255,255,255,.18);
+}
+.bank-card-acts { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 2px; }
+.bank-card-btn {
+  border: 1px solid rgba(255,255,255,.26); background: rgba(255,255,255,.14);
+  color: #fff; font-size: .76rem; font-weight: 700; padding: 6px 10px;
+  border-radius: 10px; cursor: pointer; min-height: 32px;
+  display: inline-flex; align-items: center; gap: 5px;
+}
+.bank-card-btn:hover { background: rgba(255,255,255,.26); }
+
+/* نوار فیلتر گزارش‌ها و درآمد/هزینه */
+.rep-toolbar {
+  display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--sp-3);
+  margin-bottom: var(--sp-4); padding: var(--sp-3) var(--sp-4);
+  background: var(--canvas); border: 1px solid var(--border); border-radius: var(--r-xl);
+  box-shadow: var(--shadow-xs);
+}
+.rep-toolbar .field { margin: 0; min-width: 170px; flex: 1 1 170px; max-width: 260px; }
+.rep-periods { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+
+/* تفکیک دسته‌ها + نمودار دونات */
+.rep-split { display: grid; gap: var(--sp-5); align-items: center; }
+@media (min-width: 768px) { .rep-split { grid-template-columns: 220px 1fr; } }
+.donut-wrap { position: relative; width: 204px; height: 204px; margin: 0 auto; }
+.donut-wrap svg { width: 100%; height: 100%; transform: rotate(-90deg); }
+.donut-center {
+  position: absolute; inset: 0; display: flex; flex-direction: column;
+  align-items: center; justify-content: center; text-align: center; pointer-events: none;
+  padding: 20px;
+}
+.donut-center .k { font-size: .74rem; color: var(--text-2); }
+.donut-center .v { font-size: 1.08rem; font-weight: 850; margin-top: 2px; }
+
+.cat-list { display: flex; flex-direction: column; gap: 10px; }
+.cat-row {
+  width: 100%; text-align: start; border: 1px solid var(--border);
+  background: var(--surface); border-radius: var(--r-md); padding: 10px 12px;
+  display: grid; gap: 6px; cursor: pointer;
+}
+.cat-row:hover { border-color: var(--brand); background: var(--canvas); box-shadow: var(--shadow-xs); }
+.cat-row-top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.cat-dot { width: 11px; height: 11px; border-radius: 50%; flex: none; }
+.cat-name { font-weight: 750; font-size: .92rem; }
+.cat-cnt { font-size: .74rem; color: var(--text-2); background: var(--canvas); padding: 1px 8px; border-radius: var(--r-pill); border: 1px solid var(--border); }
+.cat-val { margin-inline-start: auto; font-weight: 800; font-size: .92rem; }
+.cat-bar { height: 7px; border-radius: var(--r-pill); background: var(--surface-2); overflow: hidden; }
+.cat-bar > span { display: block; height: 100%; border-radius: var(--r-pill); }
+
+/* نمودار مقایسه شش‌ماهه */
+.rep-bars {
+  display: grid; grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 10px; align-items: end; height: 190px; padding: 12px 6px 4px;
+}
+.rep-bar-col { display: flex; flex-direction: column; align-items: center; gap: 6px; height: 100%; }
+.rep-bar-pair {
+  flex: 1; width: 100%; display: flex; align-items: flex-end; justify-content: center; gap: 5px;
+  border-bottom: 1px solid var(--border); padding-bottom: 2px;
+}
+.rep-bar-pair i {
+  display: block; width: min(20px, 38%); border-radius: 6px 6px 2px 2px;
+  min-height: 3px; transition: height .25s var(--ease);
+}
+.rep-bar-pair i.inc { background: linear-gradient(180deg, var(--green), color-mix(in srgb, var(--green) 72%, #000)); }
+.rep-bar-pair i.exp { background: linear-gradient(180deg, var(--orange), var(--red)); }
+.rep-bar-lbl { font-size: .72rem; color: var(--text-2); text-align: center; white-space: nowrap; }
+.rep-legend { display: flex; gap: 16px; flex-wrap: wrap; font-size: .78rem; color: var(--text-2); margin-bottom: 6px; }
+.rep-legend span { display: inline-flex; align-items: center; gap: 6px; }
+.rep-legend i { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
+
+.rep-insight {
+  padding: 12px 14px; border-radius: var(--r-md); margin-bottom: var(--sp-4);
+  background: var(--brand-soft); color: var(--brand-ink);
+  font-size: .88rem; line-height: 1.75; border: 1px solid color-mix(in srgb, var(--brand) 20%, transparent);
+}
+
 /* ================================= چاپ ================================= */
 #print-area { display: none; }
 

@@ -4,26 +4,32 @@
  */
 
 import {
-  ACCOUNT_TYPES, CHEQUE_KINDS, CHEQUE_STATUS, CONTACT_ROLES, DOC_TYPES,
-  EXPENSE_CATS, INCOME_CATS, PAY_METHODS, SALES_SIGN,
-  accountBalance, cashTotal, currentMonthKey, esc, faNum, invoiceBalance,
-  isLedgerExpense, isoPlusDays, isoToJalali, lastMonthKeys, money, moneyShort,
-  monthExpense, monthIncome, monthKey, monthKeyLabel, monthSalesProfit, monthTxns,
-  num, openCheques, payable, normText, receivable, stockValue, todayIso, toman, uniq,
+  ACCOUNT_TYPES, CARD_THEMES, CHEQUE_KINDS, CHEQUE_STATUS, CONTACT_ROLES, DOC_TYPES,
+  EXPENSE_CATS, INCOME_CATS, IRAN_BANKS, PAY_METHODS, SALES_SIGN,
+  accountBalance, accountSummary, breakdownByCategory, cardThemeOf, cashTotal,
+  currentMonthKey, esc, faNum, formatCardNumber, invoiceBalance,
+  isLedgerExpense, isLedgerIncome, isoPlusDays, isoToJalali, lastMonthKeys,
+  matchPeriod, money, moneyShort, monthExpense, monthIncome, monthKey,
+  monthKeyLabel, monthSalesProfit, monthTxns, num, openCheques, payable,
+  normText, receivable, stockValue, todayIso, toman, uniq,
   CAT_COLLECT, CAT_PAY_DEBT, contactBalance, contactCheques, contactInvoices,
   contactOpenInvoices, contactTxns, invoiceStatus, invoiceTotal, sum,
 } from './core.js';
 import {
   $, banner, card, chip, confirmDialog, dateField, download, empty, icon,
-  number as numberField, openDrawer, rowActions, select, stat, table, text, textarea, toast,
+  number as numberField, openDrawer, rowActions, select, stat, table, tabs, text, textarea, toast,
 } from './ui.js';
 import { api, store as dataStore } from './data.js';
 import { notifyPermission, notifySupported, requestNotifyPermission, runChequeReminder } from './notify.js';
+import { buildXlsx } from './xlsx.js';
 
 const contactOptions = (state) => state.contacts.map((c) => ({ v: c.id, t: c.name }));
-const accountOptions = (state) => state.accounts.map((a) => ({ v: a.id, t: a.name }));
+const accountLabel = (a) => (a ? `${a.name}${a.bank && !a.name.includes(a.bank) ? ` (${a.bank})` : ''}` : '—');
+const accountOptions = (state) => state.accounts.map((a) => ({ v: a.id, t: accountLabel(a) }));
 const contactName = (state, id) => state.contacts.find((c) => c.id === id)?.name || '—';
-const accountName = (state, id) => state.accounts.find((a) => a.id === id)?.name || '—';
+const accountName = (state, id) => accountLabel(state.accounts.find((a) => a.id === id));
+
+const CHART_COLORS = ['#2B59FF', '#E04747', '#0E9E68', '#D9862A', '#7C4DFF', '#00A3BF', '#E84393', '#59637C'];
 
 /** ایمن‌سازی مقدار برای CSV (کاما، گیومه و خط جدید) */
 const csvCell = (v) => {
@@ -31,39 +37,93 @@ const csvCell = (v) => {
   return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 };
 
+/** تمام دسته‌های پیش‌فرض + دسته‌های دلخواه قبلی کاربر */
+function allCatsFor(state, type) {
+  const base = type === 'درآمد' ? INCOME_CATS : EXPENSE_CATS;
+  const custom = (state.txns || [])
+    .filter((t) => t.type === type && t.cat && !base.includes(t.cat))
+    .map((t) => t.cat.trim());
+  return [...base, ...uniq(custom)];
+}
+
+/** ساخت نمودار دایره‌ای دونات SVG بدون کتابخانه خارجی */
+function renderDonutSvg(items, total, centerLabel) {
+  const r = 74;
+  const C = 2 * Math.PI * r;
+  let offset = 0;
+  const slices = items.slice(0, 7).map((it, idx) => {
+    const len = total > 0 ? (it.amount / total) * C : 0;
+    const el = `<circle cx="100" cy="100" r="${r}" fill="none" stroke="${CHART_COLORS[idx % CHART_COLORS.length]}" stroke-width="24" stroke-dasharray="${len.toFixed(2)} ${(C - len).toFixed(2)}" stroke-dashoffset="${(-offset).toFixed(2)}" />`;
+    offset += len;
+    return el;
+  });
+  if (items.length > 7) {
+    const restLen = Math.max(0, C - offset);
+    slices.push(`<circle cx="100" cy="100" r="${r}" fill="none" stroke="${CHART_COLORS[7]}" stroke-width="24" stroke-dasharray="${restLen.toFixed(2)} ${(C - restLen).toFixed(2)}" stroke-dashoffset="${(-offset).toFixed(2)}" />`);
+  }
+  return `
+    <div class="donut-wrap">
+      <svg viewBox="0 0 200 200" aria-hidden="true">
+        <circle cx="100" cy="100" r="${r}" fill="none" stroke="var(--surface-2)" stroke-width="24" />
+        ${slices.join('')}
+      </svg>
+      <div class="donut-center">
+        <span class="k">${esc(centerLabel)}</span>
+        <span class="v nums">${moneyShort(total)}</span>
+        <span class="tiny muted">تومان</span>
+      </div>
+    </div>`;
+}
+
 /* ========================= درآمد و هزینه ========================= */
 
 function txnForm(ctx, txn, preset = {}) {
   const { state, store } = ctx;
-  const t = txn || { date: todayIso(), type: preset.type || 'هزینه', cat: '', amount: '', accountId: state.accounts[0]?.id || '', toAccountId: '', contactId: '', method: 'نقد', note: '' };
-  const catsFor = (type) => (type === 'درآمد' ? INCOME_CATS : EXPENSE_CATS);
+  const t = txn || {
+    date: todayIso(),
+    type: preset.type || 'هزینه',
+    cat: preset.cat || '',
+    amount: '',
+    accountId: preset.accountId || state.accounts[0]?.id || '',
+    toAccountId: preset.toAccountId || '',
+    contactId: '',
+    method: preset.method || 'کارت به کارت',
+    note: '',
+  };
+  const catsFor = (type) => (type === 'انتقال' ? [] : allCatsFor(state, type));
 
   openDrawer({
-    title: txn ? 'ویرایش تراکنش' : 'ثبت تراکنش',
+    title: txn ? 'ویرایش تراکنش' : (t.type === 'انتقال' ? 'انتقال بین کارت‌ها / حساب‌ها' : `ثبت ${t.type}`),
     body: `<div class="form-grid">
       ${select('type', 'نوع', ['هزینه', 'درآمد', 'انتقال'], t.type)}
       ${dateField('date', 'تاریخ', t.date)}
-      ${select('cat', 'دسته', catsFor(t.type), t.cat, { blank: '—' })}
+      ${select('cat', 'دسته / بابت چه کاری؟', catsFor(t.type), t.cat, { blank: '— انتخاب دسته —' })}
+      ${text('customCat', 'یا نام کار / دسته دلخواه', '', { placeholder: 'مثلاً تعمیر کرکره، پیک، ناهار…' })}
       ${numberField('amount', 'مبلغ (تومان)', t.amount)}
-      ${select('accountId', 'از حساب / به حساب', accountOptions(state), t.accountId, { blank: '—' })}
-      ${select('toAccountId', 'حساب مقصد (فقط انتقال)', accountOptions(state), t.toAccountId, { blank: '—' })}
-      ${select('contactId', 'طرف حساب', contactOptions(state), t.contactId, { blank: '—' })}
       ${select('method', 'روش پرداخت', PAY_METHODS, t.method)}
-      ${textarea('note', 'توضیح', t.note || '')}
+      ${select('accountId', 'کارت / حساب (مبدأ)', accountOptions(state), t.accountId, { blank: '—' })}
+      ${select('toAccountId', 'کارت / حساب مقصد (فقط انتقال)', accountOptions(state), t.toAccountId, { blank: '—' })}
+      ${select('contactId', 'طرف حساب (اختیاری)', contactOptions(state), t.contactId, { blank: '—', span: true })}
+      ${textarea('note', 'توضیح تکمیلی', t.note || '')}
     </div>`,
     onMount(form) {
       const typeEl = $('[name=type]', form);
       const catEl = $('[name=cat]', form);
       typeEl.addEventListener('change', () => {
-        const options = typeEl.value === 'انتقال' ? [] : catsFor(typeEl.value);
-        catEl.innerHTML = `<option value="">—</option>${options.map((c) => `<option>${esc(c)}</option>`).join('')}`;
+        const options = catsFor(typeEl.value);
+        catEl.innerHTML = `<option value="">— انتخاب دسته —</option>${options.map((c) => `<option>${esc(c)}</option>`).join('')}`;
       });
     },
     onSubmit(values) {
       if (num(values.amount) <= 0) { toast('مبلغ را وارد کنید.', 'red'); return false; }
+      if (values.type === 'انتقال' && (!values.accountId || !values.toAccountId || values.accountId === values.toAccountId)) {
+        toast('برای انتقال، دو کارت یا حساب متفاوت انتخاب کنید.', 'red');
+        return false;
+      }
+      const finalCat = values.type === 'انتقال' ? 'انتقال بین حساب‌ها' : (values.customCat || values.cat || '');
       store.put('txn', {
-        id: t.id, date: values.date || todayIso(), type: values.type, cat: values.cat,
-        amount: num(values.amount), accountId: values.accountId, toAccountId: values.toAccountId,
+        id: t.id, date: values.date || todayIso(), type: values.type, cat: finalCat,
+        amount: num(values.amount), accountId: values.accountId, toAccountId: values.type === 'انتقال' ? values.toAccountId : '',
         contactId: values.contactId, method: values.method, note: values.note, invoiceId: t.invoiceId || '',
         accrual: !!t.accrual, settle: !!t.settle,
       });
@@ -76,25 +136,39 @@ function txnForm(ctx, txn, preset = {}) {
 
 export const money_ = {
   title: 'درآمد و هزینه',
-  subtitle: () => 'دفتر روزانه دخل و خرج مغازه',
+  subtitle: () => 'دفتر روزانه دخل و خرج به تفکیک دسته و کارت بانکی',
   actions: () => `
+    <button class="btn" data-new="انتقال">انتقال بین کارت‌ها</button>
     <button class="btn" data-new="درآمد">ثبت درآمد</button>
     <button class="btn btn-primary" data-new="هزینه">ثبت هزینه</button>`,
 
   render(ctx) {
     const { state, query } = ctx;
     const key = ctx.params.month || currentMonthKey();
+    const filterType = ctx.params.type || 'all';
+    const filterAcc = ctx.params.acc || '';
+    const filterCat = ctx.params.cat || '';
     const months = lastMonthKeys(12);
-    const list = state.txns
-      .filter((t) => monthKey(t.date) === key)
-      .filter((t) => !query || normText(`${t.cat || ''} ${t.note || ''} ${contactName(state, t.contactId)}`).includes(normText(query)))
+
+    const periodList = state.txns.filter((t) => (key === 'all' ? true : monthKey(t.date) === key));
+    const accFiltered = filterAcc
+      ? periodList.filter((t) => t.accountId === filterAcc || t.toAccountId === filterAcc)
+      : periodList;
+
+    const expBreakdown = breakdownByCategory(accFiltered, isLedgerExpense);
+    const availableCats = uniq(accFiltered.map((t) => t.cat).filter(Boolean));
+
+    const list = accFiltered
+      .filter((t) => (filterType === 'all' ? true : t.type === filterType))
+      .filter((t) => (!filterCat ? true : (t.cat || 'متفرقه') === filterCat))
+      .filter((t) => !query || normText(`${t.cat || ''} ${t.note || ''} ${contactName(state, t.contactId)} ${accountName(state, t.accountId)}`).includes(normText(query)))
       .sort((a, b) => (b.date || '').localeCompare(a.date || ''));
 
     const rows = list.map((t) => ({
       _id: t.id,
       date: isoToJalali(t.date),
       type: `${chip(t.type, t.type === 'درآمد' ? 'green' : t.type === 'هزینه' ? 'red' : 'blue')}${t.accrual ? ` ${chip('نسیه', 'orange')}` : ''}${t.settle ? ` ${chip('تسویه', 'blue')}` : ''}`,
-      cat: esc(t.cat || '—'),
+      cat: `<b>${esc(t.cat || '—')}</b>${t.note ? `<div class="tiny muted">${esc(t.note)}</div>` : ''}`,
       party: esc(contactName(state, t.contactId)),
       account: t.accrual ? '<span class="muted">—</span>' : esc(accountName(state, t.accountId) + (t.toAccountId ? ` ← ${accountName(state, t.toAccountId)}` : '')),
       amount: money(t.amount),
@@ -104,33 +178,81 @@ export const money_ = {
       ]),
     }));
 
-    const income = monthIncome(state, key);
-    const expense = monthExpense(state, key);
-    const salesIncome = sum(monthTxns(state, key).filter((t) => t.type === 'درآمد' && !t.settle && t.cat === 'فروش کالا'), (t) => t.amount);
-    const creditPart = sum(monthTxns(state, key).filter((t) => t.accrual && t.type === 'درآمد'), (t) => t.amount);
+    const income = sum(accFiltered.filter(isLedgerIncome), (t) => t.amount);
+    const expense = expBreakdown.total;
+    const salesIncome = sum(accFiltered.filter((t) => t.type === 'درآمد' && !t.settle && t.cat === 'فروش کالا'), (t) => t.amount);
+    const creditPart = sum(accFiltered.filter((t) => t.accrual && t.type === 'درآمد'), (t) => t.amount);
+    const periodLabel = key === 'all' ? 'کل دوره' : monthKeyLabel(key);
+
+    const topBreakdownCard = expBreakdown.items.length ? card({
+      title: `تفکیک هزینه‌های ${periodLabel} (برای فیلتر روی هر دسته بزنید)`,
+      actions: `<button type="button" class="btn btn-sm btn-ghost" data-go="reports">گزارش جامع و نمودار ←</button>`,
+      body: `<div class="cat-list">${expBreakdown.items.slice(0, 6).map((it, idx) => `
+        <button type="button" class="cat-row" data-pick-cat="${esc(it.cat)}" style="${filterCat === it.cat ? 'border-color:var(--brand);background:var(--brand-soft)' : ''}">
+          <div class="cat-row-top">
+            <span class="cat-dot" style="background:${CHART_COLORS[idx % CHART_COLORS.length]}"></span>
+            <span class="cat-name">${esc(it.cat)}</span>
+            <span class="cat-cnt nums">${faNum(it.count)} مورد · ${faNum(Math.round(it.share))}٪</span>
+            <span class="cat-val nums">${money(it.amount)} <span class="tiny muted">تومان</span></span>
+          </div>
+          <div class="cat-bar"><span style="width:${Math.max(2, it.share)}%;background:${CHART_COLORS[idx % CHART_COLORS.length]}"></span></div>
+        </button>`).join('')}</div>
+        ${filterCat ? `<div style="margin-top:10px"><button type="button" class="btn btn-sm" data-clear-cat>نمایش همه دسته‌ها (پاک کردن فیلتر «${esc(filterCat)}»)</button></div>` : ''}`,
+    }) : '';
 
     return `
-      ${banner('فروش کالاها خودکار در همین دفتر ثبت می‌شود؛ فروش نسیه با برچسب «نسیه» می‌آید و روی موجودی صندوق اثر ندارد. وقتی مشتری تسویه کند، با برچسب «تسویه» ثبت می‌شود و دوباره درآمد حساب نمی‌شود.', 'blue', icon('info'))}
-      <div class="grid cols-4" style="margin:var(--sp-4) 0">
-        ${stat({ label: `درآمد ${monthKeyLabel(key)}`, value: moneyShort(income), unit: 'تومان', tone: 'green' })}
-        ${stat({ label: `هزینه ${monthKeyLabel(key)}`, value: moneyShort(expense), unit: 'تومان', tone: 'red' })}
-        ${stat({ label: 'خالص ماه', value: moneyShort(income - expense), unit: 'تومان', tone: income - expense >= 0 ? 'blue' : 'orange' })}
-        ${stat({ label: 'فروش کالا در این ماه', value: moneyShort(salesIncome), unit: 'تومان', tone: 'blue', hint: creditPart ? `شامل ${money(creditPart)} نسیه` : '' })}
+      <div class="grid cols-4" style="margin-bottom:var(--sp-4)">
+        ${stat({ label: `درآمد ${periodLabel}`, value: moneyShort(income), unit: 'تومان', tone: 'green' })}
+        ${stat({ label: `هزینه ${periodLabel}`, value: moneyShort(expense), unit: 'تومان', tone: 'red', hint: expBreakdown.items[0] ? `بیشترین: ${expBreakdown.items[0].cat}` : '' })}
+        ${stat({ label: 'خالص مالی', value: moneyShort(income - expense), unit: 'تومان', tone: income - expense >= 0 ? 'blue' : 'orange' })}
+        ${stat({ label: 'فروش کالا', value: moneyShort(salesIncome), unit: 'تومان', tone: 'blue', hint: creditPart ? `شامل ${money(creditPart)} نسیه` : '' })}
       </div>
-      <div class="field" style="max-width:260px">
-        <label class="lbl" for="month-pick">ماه</label>
-        <div class="select-wrap"><select id="month-pick">${months.map((m) => `<option value="${m}"${m === key ? ' selected' : ''}>${esc(monthKeyLabel(m))}</option>`).join('')}</select></div>
+
+      <div class="rep-toolbar">
+        <div class="field">
+          <label class="lbl" for="month-pick">بازه زمانی</label>
+          <div class="select-wrap"><select id="month-pick">
+            <option value="all"${key === 'all' ? ' selected' : ''}>همه ماه‌ها</option>
+            ${months.map((m) => `<option value="${m}"${m === key ? ' selected' : ''}>${esc(monthKeyLabel(m))}</option>`).join('')}
+          </select></div>
+        </div>
+        <div class="field">
+          <label class="lbl" for="type-pick">نوع تراکنش</label>
+          <div class="select-wrap"><select id="type-pick">
+            <option value="all"${filterType === 'all' ? ' selected' : ''}>همه</option>
+            <option value="هزینه"${filterType === 'هزینه' ? ' selected' : ''}>فقط هزینه‌ها</option>
+            <option value="درآمد"${filterType === 'درآمد' ? ' selected' : ''}>فقط درآمدها</option>
+            <option value="انتقال"${filterType === 'انتقال' ? ' selected' : ''}>انتقال بین کارت‌ها</option>
+          </select></div>
+        </div>
+        <div class="field">
+          <label class="lbl" for="acc-pick">کارت / حساب</label>
+          <div class="select-wrap"><select id="acc-pick">
+            <option value="">همه کارت‌ها و حساب‌ها</option>
+            ${accountOptions(state).map((a) => `<option value="${esc(a.v)}"${a.v === filterAcc ? ' selected' : ''}>${esc(a.t)}</option>`).join('')}
+          </select></div>
+        </div>
+        <div class="field">
+          <label class="lbl" for="cat-pick">دسته / کار</label>
+          <div class="select-wrap"><select id="cat-pick">
+            <option value="">همه دسته‌ها</option>
+            ${availableCats.map((c) => `<option value="${esc(c)}"${c === filterCat ? ' selected' : ''}>${esc(c)}</option>`).join('')}
+          </select></div>
+        </div>
       </div>
+
+      ${topBreakdownCard ? `<div style="margin-bottom:var(--sp-4)">${topBreakdownCard}</div>` : ''}
+
       ${card({
         body: table([
           { key: 'date', label: 'تاریخ' },
           { key: 'type', label: 'نوع' },
-          { key: 'cat', label: 'دسته' },
+          { key: 'cat', label: 'دسته و شرح' },
           { key: 'party', label: 'طرف حساب' },
-          { key: 'account', label: 'حساب' },
+          { key: 'account', label: 'کارت / حساب' },
           { key: 'amount', label: 'مبلغ', num: true },
           { key: 'actions', label: '' },
-        ], rows, { emptyState: empty('در این ماه تراکنشی ثبت نشده', 'اولین درآمد یا هزینه را ثبت کنید.', icon('swap', 28)) }),
+        ], rows, { emptyState: empty('تراکنشی با این فیلتر یافت نشد', 'اولین درآمد یا هزینه را ثبت کنید یا فیلترها را تغییر دهید.', icon('swap', 28)) }),
         tight: true,
       })}`;
   },
@@ -138,10 +260,23 @@ export const money_ = {
   mount(root, ctx) {
     root.addEventListener('change', (e) => {
       if (e.target.id === 'month-pick') ctx.setParams({ month: e.target.value });
+      if (e.target.id === 'type-pick') ctx.setParams({ type: e.target.value });
+      if (e.target.id === 'acc-pick') ctx.setParams({ acc: e.target.value });
+      if (e.target.id === 'cat-pick') ctx.setParams({ cat: e.target.value });
     });
     root.addEventListener('click', async (e) => {
       const add = e.target.closest('[data-new]');
-      if (add) return txnForm(ctx, null, { type: add.dataset.new });
+      if (add) return txnForm(ctx, null, { type: add.dataset.new, accountId: ctx.params.acc || '' });
+      const pickCat = e.target.closest('[data-pick-cat]');
+      if (pickCat) {
+        const next = ctx.params.cat === pickCat.dataset.pickCat ? '' : pickCat.dataset.pickCat;
+        ctx.setParams({ cat: next, type: next ? 'هزینه' : 'all' });
+        return undefined;
+      }
+      if (e.target.closest('[data-clear-cat]')) {
+        ctx.setParams({ cat: '', type: 'all' });
+        return undefined;
+      }
       const edit = e.target.closest('[data-edit]');
       if (edit) return txnForm(ctx, ctx.state.txns.find((t) => t.id === edit.dataset.edit));
       const del = e.target.closest('[data-del]');
@@ -154,71 +289,212 @@ export const money_ = {
   },
 };
 
-/* ============================== حساب‌ها ============================== */
+/* ============================== کارت‌ها و حساب‌ها ============================== */
 
 function accountForm(ctx, account) {
-  const a = account || { name: '', type: 'صندوق مغازه', opening: 0, note: '' };
+  const a = account || {
+    name: '', type: 'کارت بانکی', bank: 'بانک ملی',
+    cardNo: '', iban: '', color: 'auto', opening: 0, note: '',
+  };
+  const bankNames = IRAN_BANKS.map((b) => b.name);
+
   openDrawer({
-    title: account ? 'ویرایش حساب' : 'حساب جدید',
+    title: account ? `ویرایش ${account.name}` : 'افزودن کارت بانکی / حساب جدید',
+    submitLabel: account ? 'ذخیره تغییرات' : 'افزودن کارت / حساب',
     body: `<div class="form-grid">
-      ${text('name', 'نام حساب', a.name, { span: true })}
-      ${select('type', 'نوع', ACCOUNT_TYPES, a.type)}
-      ${numberField('opening', 'مانده اولیه (تومان)', a.opening)}
-      ${textarea('note', 'توضیح', a.note || '')}
+      ${select('bank', 'نام بانک / صندوق', bankNames, a.bank || 'بانک ملی')}
+      ${select('type', 'نوع حساب', ACCOUNT_TYPES, a.type || 'کارت بانکی')}
+      ${text('name', 'نام کارت یا حساب (دلخواه)', a.name, { span: true, placeholder: 'مثلاً کارت بانک ملی من، صندوق مغازه…' })}
+      ${text('cardNo', 'شماره کارت ۱۶ رقمی (اختیاری)', formatCardNumber(a.cardNo || ''), {
+        placeholder: '6037-9918-xxxx-xxxx',
+        attrs: 'dir="ltr" inputmode="numeric" maxlength="19"',
+      })}
+      ${text('iban', 'شماره شبا یا حساب (اختیاری)', a.iban || '', {
+        placeholder: 'IR...',
+        attrs: 'dir="ltr"',
+      })}
+      ${numberField('opening', 'مانده اولیه فعلی (تومان)', a.opening)}
+      ${select('color', 'رنگ کارت', CARD_THEMES, a.color || 'auto')}
+      ${textarea('note', 'توضیح (اختیاری)', a.note || '')}
     </div>`,
+    onMount(form) {
+      const bankEl = $('[name=bank]', form);
+      const nameEl = $('[name=name]', form);
+      const cardEl = $('[name=cardNo]', form);
+      let userTypedName = !!a.name;
+      nameEl?.addEventListener('input', () => { userTypedName = !!nameEl.value.trim(); });
+      bankEl?.addEventListener('change', () => {
+        if (!userTypedName && nameEl) {
+          nameEl.value = bankEl.value === 'صندوق نقدی' ? 'صندوق مغازه' : `کارت ${bankEl.value}`;
+        }
+      });
+      cardEl?.addEventListener('input', () => {
+        cardEl.value = formatCardNumber(cardEl.value);
+      });
+    },
     onSubmit(values) {
-      if (!values.name) { toast('نام حساب الزامی است.', 'red'); return false; }
-      ctx.store.put('account', { id: a.id, name: values.name, type: values.type, opening: num(values.opening), note: values.note });
-      toast('حساب ذخیره شد', 'green');
+      const name = values.name || (values.bank ? `کارت ${values.bank}` : '');
+      if (!name) { toast('نام کارت یا حساب الزامی است.', 'red'); return false; }
+      ctx.store.put('account', {
+        id: a.id,
+        name,
+        type: values.type || 'کارت بانکی',
+        bank: values.bank || '',
+        cardNo: formatCardNumber(values.cardNo || ''),
+        iban: (values.iban || '').toUpperCase().replace(/\s+/g, ''),
+        color: values.color || 'auto',
+        opening: num(values.opening),
+        note: values.note || '',
+      });
+      toast('کارت / حساب ذخیره شد', 'green');
       ctx.refresh();
       return true;
     },
   });
 }
 
+/** پرونده و ریزگردش یک کارت بانکی یا حساب همراه با تفکیک هزینه‌های همان کارت */
+function accountSheet(ctx, account) {
+  if (!account) return;
+  const { state } = ctx;
+  const sumInfo = accountSummary(account.id, state);
+  const accTxns = state.txns
+    .filter((t) => !t.accrual && (t.accountId === account.id || t.toAccountId === account.id))
+    .sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+  const expByCat = breakdownByCategory(accTxns.filter((t) => t.accountId === account.id), isLedgerExpense);
+
+  openDrawer({
+    title: accountLabel(account),
+    wide: true,
+    extraActions: `
+      <button type="button" class="btn btn-primary btn-sm" data-acc-exp>ثبت هزینه از این کارت</button>
+      <button type="button" class="btn btn-sm" data-acc-tr>انتقال</button>
+      <button type="button" class="btn btn-sm" data-acc-edit>ویرایش کارت</button>`,
+    body: `
+      <div class="grid cols-4" style="margin-bottom:var(--sp-4)">
+        ${stat({ label: 'موجودی فعلی', value: money(sumInfo.balance), unit: 'تومان', tone: 'blue' })}
+        ${stat({ label: 'کل واریزی', value: moneyShort(sumInfo.inTotal), unit: 'تومان', tone: 'green' })}
+        ${stat({ label: 'کل برداشتی', value: moneyShort(sumInfo.outTotal), unit: 'تومان', tone: 'red' })}
+        ${stat({ label: 'مانده اولیه', value: moneyShort(sumInfo.opening), unit: 'تومان' })}
+      </div>
+      ${(account.cardNo || account.iban) ? `<div class="panel" style="margin-bottom:var(--sp-4)">
+        ${account.cardNo ? `<div class="line"><span>شماره کارت</span><b class="ltr">${esc(account.cardNo)}</b></div>` : ''}
+        ${account.iban ? `<div class="line"><span>شماره شبا / حساب</span><b class="ltr">${esc(account.iban)}</b></div>` : ''}
+      </div>` : ''}
+      ${expByCat.items.length ? `
+        <h4 style="margin:0 0 var(--sp-2)">بیشترین هزینه‌های انجام‌شده با این کارت</h4>
+        <div class="cat-list" style="margin-bottom:var(--sp-4)">
+          ${expByCat.items.slice(0, 5).map((it, idx) => `
+            <div class="cat-row" style="cursor:default">
+              <div class="cat-row-top">
+                <span class="cat-dot" style="background:${CHART_COLORS[idx % CHART_COLORS.length]}"></span>
+                <span class="cat-name">${esc(it.cat)}</span>
+                <span class="cat-cnt nums">${faNum(it.count)} مورد · ${faNum(Math.round(it.share))}٪</span>
+                <span class="cat-val nums">${money(it.amount)} تومان</span>
+              </div>
+              <div class="cat-bar"><span style="width:${Math.max(2, it.share)}%;background:${CHART_COLORS[idx % CHART_COLORS.length]}"></span></div>
+            </div>`).join('')}
+        </div>` : ''}
+      <h4 style="margin:0 0 var(--sp-2)">ریزگردش کارت (${faNum(accTxns.length)} تراکنش)</h4>
+      ${table([
+        { key: 'date', label: 'تاریخ' },
+        { key: 'dir', label: 'گردش' },
+        { key: 'cat', label: 'دسته و شرح' },
+        { key: 'amount', label: 'مبلغ', num: true },
+      ], accTxns.slice(0, 60).map((t) => {
+        const isIn = (t.type === 'درآمد' && t.accountId === account.id) || (t.type === 'انتقال' && t.toAccountId === account.id);
+        return {
+          date: isoToJalali(t.date),
+          dir: chip(isIn ? 'واریز' : 'برداشت', isIn ? 'green' : 'red'),
+          cat: `<b>${esc(t.cat || t.type)}</b>${t.note ? `<div class="tiny muted">${esc(t.note)}</div>` : ''}`,
+          amount: `${isIn ? '+' : '−'}${money(t.amount)}`,
+        };
+      }), { emptyState: empty('هنوز تراکنشی روی این کارت ثبت نشده', '', icon('swap', 24)) })}
+    `,
+    onMount(form, api2) {
+      const drawer = form.closest('.drawer');
+      if (!drawer) return;
+      drawer.addEventListener('click', (e) => {
+        if (e.target.closest('[data-acc-exp]')) { api2.close(); txnForm(ctx, null, { type: 'هزینه', accountId: account.id }); }
+        if (e.target.closest('[data-acc-tr]')) { api2.close(); txnForm(ctx, null, { type: 'انتقال', accountId: account.id }); }
+        if (e.target.closest('[data-acc-edit]')) { api2.close(); accountForm(ctx, account); }
+      });
+    },
+  });
+}
+
 export const accounts = {
-  title: 'حساب‌ها و موجودی',
-  subtitle: () => 'صندوق مغازه، حساب بانکی و کیف پول',
-  actions: () => '<button class="btn btn-primary" data-new>حساب جدید</button>',
+  title: 'کارت‌ها و حساب‌ها',
+  subtitle: () => 'کارت‌های بانکی (ملی، ملت، سامان...)، صندوق مغازه و ریزگردش هر کارت',
+  actions: () => `
+    <button class="btn" data-transfer>انتقال بین کارت‌ها</button>
+    <button class="btn btn-primary" data-new>+ کارت / حساب جدید</button>`,
 
   render(ctx) {
     const { state } = ctx;
-    const rows = state.accounts.map((a) => ({
-      _id: a.id,
-      name: `<b>${esc(a.name)}</b>${a.note ? `<div class="tiny muted">${esc(a.note)}</div>` : ''}`,
-      type: esc(a.type),
-      opening: money(a.opening),
-      balance: `<b class="nums">${money(accountBalance(a.id, state))}</b>`,
-      actions: rowActions([
-        { icon: icon('edit'), title: 'ویرایش', attrs: `data-edit="${a.id}"` },
-        { icon: icon('trash'), title: 'حذف', attrs: `data-del="${a.id}"`, danger: true },
-      ]),
-    }));
+    const cardsHtml = state.accounts.length ? `<div class="bank-cards">${state.accounts.map((a) => {
+      const info = accountSummary(a.id, state);
+      const theme = cardThemeOf(a);
+      const formattedCard = formatCardNumber(a.cardNo || '');
+      return `
+        <article class="bank-card" data-theme="${esc(theme)}">
+          <div class="bank-card-top">
+            <div>
+              <span class="bank-card-bank">${esc(a.bank || a.type || 'حساب')}</span>
+              <div class="bank-card-name">${esc(a.name)}</div>
+            </div>
+            <span class="tiny" style="opacity:.82">${esc(a.type || '')}</span>
+          </div>
+          ${formattedCard ? `<div class="bank-card-num" data-copy-card="${esc(formattedCard)}" title="کلیک برای کپی شماره کارت">${esc(formattedCard)}</div>` : (a.note ? `<div class="tiny" style="opacity:.82">${esc(a.note)}</div>` : '')}
+          <div class="bank-card-bal nums">${money(info.balance)} <small>تومان</small></div>
+          <div class="bank-card-meta nums">
+            <span>واریز: <b>+${moneyShort(info.inTotal)}</b></span>
+            <span>برداشت: <b>−${moneyShort(info.outTotal)}</b></span>
+            <span>گردش: <b>${faNum(info.count)}</b></span>
+          </div>
+          <div class="bank-card-acts">
+            <button type="button" class="bank-card-btn" data-sheet="${a.id}">ریزگردش و هزینه‌ها</button>
+            <button type="button" class="bank-card-btn" data-exp="${a.id}">ثبت هزینه</button>
+            <button type="button" class="bank-card-btn" data-edit="${a.id}">ویرایش</button>
+            <button type="button" class="bank-card-btn" data-del="${a.id}">حذف</button>
+          </div>
+        </article>`;
+    }).join('')}</div>` : card({
+      body: empty(
+        'هنوز کارت بانکی یا حسابی ثبت نکرده‌اید',
+        'مثلاً «کارت بانک ملی من»، «صندوق مغازه» یا «دستگاه کارتخوان» را اضافه کنید تا هزینه‌ها و موجودی هرکدام جداگانه محاسبه شود.',
+        icon('bank', 30),
+        '<button class="btn btn-primary btn-sm" data-new>+ افزودن اولین کارت / حساب</button>',
+      ),
+    });
 
     return `
-      <div class="grid cols-2" style="margin-bottom:var(--sp-4)">
-        ${stat({ label: 'جمع موجودی نقد و بانک', value: money(cashTotal(state)), unit: 'تومان', tone: 'blue' })}
+      <div class="grid cols-3" style="margin-bottom:var(--sp-4)">
+        ${stat({ label: 'جمع موجودی کارت‌ها و صندوق', value: money(cashTotal(state)), unit: 'تومان', tone: 'blue' })}
+        ${stat({ label: 'تعداد کارت و حساب', value: faNum(state.accounts.length), unit: 'حساب' })}
         ${stat({ label: 'دارایی کل (نقد + انبار + طلب)', value: moneyShort(cashTotal(state) + stockValue(state) + receivable(state)), unit: 'تومان', tone: 'green' })}
       </div>
-      ${card({
-        body: table([
-          { key: 'name', label: 'حساب' },
-          { key: 'type', label: 'نوع' },
-          { key: 'opening', label: 'مانده اولیه', num: true },
-          { key: 'balance', label: 'مانده فعلی', num: true },
-          { key: 'actions', label: '' },
-        ], rows, { emptyState: empty('حسابی ثبت نشده', 'مثلاً «صندوق مغازه» و «حساب بانک ملت».', icon('wallet', 28), '<button class="btn btn-primary btn-sm" data-new>حساب جدید</button>') }),
-        tight: true,
-      })}`;
+      ${cardsHtml}`;
   },
 
   mount(root, ctx) {
     root.addEventListener('click', async (e) => {
       if (e.target.closest('[data-new]')) return accountForm(ctx);
+      if (e.target.closest('[data-transfer]')) return txnForm(ctx, null, { type: 'انتقال' });
+      const copy = e.target.closest('[data-copy-card]');
+      if (copy) {
+        try { await navigator.clipboard.writeText(copy.dataset.copyCard.replace(/-/g, '')); toast('شماره کارت کپی شد', 'green'); }
+        catch { toast(copy.dataset.copyCard); }
+        return undefined;
+      }
+      const sheet = e.target.closest('[data-sheet]');
+      if (sheet) return accountSheet(ctx, ctx.state.accounts.find((a) => a.id === sheet.dataset.sheet));
+      const exp = e.target.closest('[data-exp]');
+      if (exp) return txnForm(ctx, null, { type: 'هزینه', accountId: exp.dataset.exp });
       const edit = e.target.closest('[data-edit]');
       if (edit) return accountForm(ctx, ctx.state.accounts.find((a) => a.id === edit.dataset.edit));
       const del = e.target.closest('[data-del]');
-      if (del && await confirmDialog({ title: 'حذف حساب؟', message: 'تراکنش‌های ثبت‌شده باقی می‌مانند ولی بدون حساب نمایش داده می‌شوند.' })) {
+      if (del && await confirmDialog({ title: 'حذف کارت / حساب؟', message: 'تراکنش‌های ثبت‌شده باقی می‌مانند ولی بدون نام کارت نمایش داده می‌شوند.' })) {
         ctx.store.remove('account', del.dataset.del);
         toast('حذف شد');
       }
@@ -790,86 +1066,452 @@ export const docs = {
 
 /* =============================== گزارش‌ها =============================== */
 
+const PERIOD_PRESETS = [
+  { key: 'month', label: 'ماه جاری' },
+  { key: '3m', label: '۳ ماه اخیر' },
+  { key: '6m', label: '۶ ماه اخیر' },
+  { key: 'year', label: 'امسال' },
+  { key: 'all', label: 'کل دوره' },
+];
+
+function periodTitleOf(period) {
+  if (period === '3m') return '۳ ماه اخیر';
+  if (period === '6m') return '۶ ماه اخیر';
+  if (period === 'year') return `سال ${faNum(currentMonthKey().split('-')[0])}`;
+  if (period === 'all') return 'کل دوره';
+  return monthKeyLabel(period);
+}
+
+/** کشوی ریزتراکنش‌های یک دسته (وقتی کاربر روی یک دسته هزینه یا درآمد کلیک می‌کند) */
+function openCategoryDrilldown(ctx, { cat, kind, items, total, periodLabel, periodKey }) {
+  const { state } = ctx;
+  const sorted = items.slice().sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+  openDrawer({
+    title: `${kind === 'income' ? 'درآمدهای' : 'هزینه‌های'} «${cat}»`,
+    wide: true,
+    extraActions: `<button type="button" class="btn btn-sm" data-go-money>مشاهده در دفتر درآمد و هزینه</button>`,
+    body: `
+      <div class="rep-insight">
+        در بازهٔ <b>${esc(periodLabel)}</b>، مجموعاً <b>${money(total)} تومان</b> در <b>${faNum(sorted.length)} تراکنش</b> برای «<b>${esc(cat)}</b>» ثبت شده است.
+      </div>
+      ${table([
+        { key: 'date', label: 'تاریخ' },
+        { key: 'account', label: 'کارت / حساب' },
+        { key: 'party', label: 'طرف حساب' },
+        { key: 'method', label: 'روش' },
+        { key: 'note', label: 'توضیح' },
+        { key: 'amount', label: 'مبلغ', num: true },
+      ], sorted.map((t) => ({
+        date: isoToJalali(t.date),
+        account: t.accrual ? '<span class="muted">نسیه</span>' : esc(accountName(state, t.accountId)),
+        party: esc(contactName(state, t.contactId)),
+        method: esc(t.method || '—'),
+        note: esc(t.note || '—'),
+        amount: money(t.amount),
+      })))}`,
+    onMount(form, api2) {
+      const drawer = form.closest('.drawer');
+      drawer?.addEventListener('click', (e) => {
+        if (e.target.closest('[data-go-money]')) {
+          api2.close();
+          const m = /^\d{4}-\d{2}$/.test(periodKey) ? periodKey : 'all';
+          ctx.go('money', { month: m, cat, type: kind === 'income' ? 'درآمد' : 'هزینه' });
+        }
+      });
+    },
+  });
+}
+
+function buildReportData(ctx) {
+  const { state } = ctx;
+  const rawPeriod = ctx.params.period || currentMonthKey();
+  const period = rawPeriod === 'month' ? currentMonthKey() : rawPeriod;
+  const accFilter = ctx.params.acc || '';
+
+  const txns = state.txns.filter((t) => matchPeriod(t.date, period))
+    .filter((t) => (!accFilter ? true : (t.accountId === accFilter || t.toAccountId === accFilter)));
+
+  const invoices = state.invoices.filter((i) => matchPeriod(i.date, period));
+
+  const expBreak = breakdownByCategory(txns, isLedgerExpense);
+  const incBreak = breakdownByCategory(txns, isLedgerIncome);
+  const methodBreak = breakdownByCategory(
+    txns.filter((t) => (isLedgerExpense(t) || isLedgerIncome(t)) && !t.accrual),
+    () => true,
+  );
+  // تفکیک واقعی بر اساس روش پرداخت (method)
+  const byMethodMap = new Map();
+  let methodTotal = 0;
+  txns.filter((t) => isLedgerExpense(t) || isLedgerIncome(t)).forEach((t) => {
+    const m = t.method || 'نامشخص';
+    const amt = num(t.amount);
+    if (amt <= 0) return;
+    methodTotal += amt;
+    const prev = byMethodMap.get(m) || { cat: m, amount: 0, count: 0, inAmt: 0, outAmt: 0 };
+    prev.amount += amt;
+    prev.count += 1;
+    if (t.type === 'درآمد') prev.inAmt += amt;
+    else prev.outAmt += amt;
+    byMethodMap.set(m, prev);
+  });
+  const methodItems = [...byMethodMap.values()]
+    .sort((a, b) => b.amount - a.amount)
+    .map((x) => ({ ...x, share: methodTotal > 0 ? (x.amount / methodTotal) * 100 : 0 }));
+
+  // پرفروش‌ترین و پرسودترین کالاها در بازه انتخابی
+  const salesMap = new Map();
+  let totalSalesRev = 0;
+  let totalSalesProfit = 0;
+  invoices.filter((i) => SALES_SIGN[i.kind]).forEach((inv) => {
+    const sign = SALES_SIGN[inv.kind];
+    (inv.items || []).forEach((it) => {
+      const name = it.desc || '—';
+      const qty = num(it.qty);
+      const rev = Math.max(0, qty * num(it.price) - num(it.discount));
+      const prod = state.products.find((p) => p.id === it.productId);
+      const cost = (num(it.cost) || (prod ? num(prod.buy) : 0)) * qty;
+      const prof = rev - cost;
+      totalSalesRev += sign * rev;
+      totalSalesProfit += sign * prof;
+      const prev = salesMap.get(name) || { qty: 0, amount: 0, profit: 0 };
+      salesMap.set(name, {
+        qty: prev.qty + sign * qty,
+        amount: prev.amount + sign * rev,
+        profit: prev.profit + sign * prof,
+      });
+    });
+  });
+  const topProducts = [...salesMap.entries()]
+    .filter(([, v]) => v.qty > 0 || v.amount > 0)
+    .sort((a, b) => b[1].amount - a[1].amount)
+    .slice(0, 10);
+
+  // عملکرد ۶ ماه اخیر (با اعمال فیلتر کارت در صورت انتخاب)
+  const months6 = lastMonthKeys(6).slice().reverse();
+  const sixMonths = months6.map((m) => {
+    const mTxns = state.txns.filter((t) => monthKey(t.date) === m)
+      .filter((t) => (!accFilter ? true : (t.accountId === accFilter || t.toAccountId === accFilter)));
+    const inc = sum(mTxns.filter(isLedgerIncome), (t) => t.amount);
+    const exp = sum(mTxns.filter(isLedgerExpense), (t) => t.amount);
+    const prof = monthSalesProfit(state, m);
+    return { key: m, label: monthKeyLabel(m), shortLabel: monthKeyLabel(m).split(' ')[0], inc, exp, net: inc - exp, prof };
+  });
+
+  // گردش کارت‌ها و حساب‌ها در این بازه
+  const accountRows = state.accounts.map((a) => ({
+    account: a,
+    ...accountSummary(a.id, state, txns),
+  }));
+
+  return {
+    period,
+    periodLabel: periodTitleOf(period),
+    accFilter,
+    txns,
+    expBreak,
+    incBreak,
+    methodBreak,
+    methodItems,
+    methodTotal,
+    totalSalesRev,
+    totalSalesProfit,
+    topProducts,
+    sixMonths,
+    accountRows,
+  };
+}
+
 export const reports = {
-  title: 'گزارش‌ها',
-  subtitle: () => 'سود و زیان، پرفروش‌ترین‌ها و تحلیل هزینه',
-  actions: () => '<button class="btn" data-csv>خروجی کامل CSV</button>',
+  title: 'گزارش‌ها و تحلیل مالی',
+  subtitle: () => 'تفکیک دقیق هزینه‌ها، سود و زیان، عملکرد کارت‌های بانکی و کالاهای پرفروش',
+  actions: () => `
+    <button class="btn" data-print-report>${icon('print', 16)} چاپ</button>
+    <button class="btn" data-csv>خروجی CSV</button>
+    <button class="btn btn-primary" data-xlsx>خروجی اکسل (.xlsx)</button>`,
 
   render(ctx) {
     const { state } = ctx;
-    const months = lastMonthKeys(6);
-    const key = currentMonthKey();
+    const rep = buildReportData(ctx);
+    const tab = ctx.params.tab || 'expense';
+    const months12 = lastMonthKeys(12);
+    const isMonthPeriod = /^\d{4}-\d{2}$/.test(rep.period);
+    const curMonth = currentMonthKey();
 
-    const rows = months.map((m) => ({
-      month: monthKeyLabel(m),
-      income: money(monthIncome(state, m)),
-      expense: money(monthExpense(state, m)),
-      net: money(monthIncome(state, m) - monthExpense(state, m)),
-      profit: money(monthSalesProfit(state, m)),
-    }));
+    // مقایسه با ماه قبل وقتی ماه جاری یا یک ماه مشخص انتخاب شده
+    let prevHint = '';
+    if (isMonthPeriod) {
+      const idx = months12.indexOf(rep.period);
+      if (idx >= 0 && months12[idx + 1]) {
+        const prevExp = monthExpense(state, months12[idx + 1]);
+        if (prevExp > 0) {
+          const pct = Math.round(((rep.expBreak.total - prevExp) / prevExp) * 100);
+          prevHint = pct === 0 ? 'برابر ماه قبل' : `${faNum(Math.abs(pct))}٪ ${pct > 0 ? 'بیشتر' : 'کمتر'} از ماه قبل`;
+        }
+      }
+    }
 
-    // پرفروش‌ترین کالاها (با کسر مرجوعی فروش و تخفیف ردیف)
-    const sales = new Map();
-    state.invoices.filter((i) => SALES_SIGN[i.kind]).forEach((inv) => {
-      const sign = SALES_SIGN[inv.kind];
-      (inv.items || []).forEach((it) => {
-        const name = it.desc || '—';
-        const prev = sales.get(name) || { qty: 0, amount: 0 };
-        const line = Math.max(0, num(it.qty) * num(it.price) - num(it.discount));
-        sales.set(name, { qty: prev.qty + sign * num(it.qty), amount: prev.amount + sign * line });
-      });
-    });
-    const top = [...sales.entries()].filter(([, v]) => v.qty > 0 || v.amount > 0).sort((a, b) => b[1].amount - a[1].amount).slice(0, 8);
+    const netCash = rep.incBreak.total - rep.expBreak.total;
+    const marginPct = rep.totalSalesRev > 0 ? Math.round((rep.totalSalesProfit / rep.totalSalesRev) * 100) : 0;
+    const netWorth = cashTotal(state) + stockValue(state) + receivable(state) - payable(state);
 
-    // ترکیب هزینه ماه جاری (بدون تسویه بدهی)
-    const byCat = new Map();
-    monthTxns(state, key).filter(isLedgerExpense).forEach((t) => {
-      byCat.set(t.cat || 'متفرقه', (byCat.get(t.cat || 'متفرقه') || 0) + num(t.amount));
-    });
-    const catList = [...byCat.entries()].sort((a, b) => b[1] - a[1]);
-    const maxCat = Math.max(1, ...catList.map((c) => c[1]));
+    // ساخت محتوای تب تفکیک
+    const renderCategoryPanel = (kind, brk) => {
+      const labelWord = kind === 'income' ? 'درآمد' : 'هزینه';
+      if (!brk.items.length) {
+        return empty(`در ${rep.periodLabel} ${labelWord}ای ثبت نشده است`, 'با ثبت تراکنش‌ها، تفکیک دقیق هر کار و دسته اینجا نمایش داده می‌شود.', icon('report', 28));
+      }
+      const top = brk.items[0];
+      const insight = `در <b>${esc(rep.periodLabel)}</b> مجموعاً <b>${money(brk.total)} تومان</b> در <b>${faNum(brk.items.length)} دسته</b> ${labelWord} داشتید. بیشترین ${labelWord} شما بابت «<b>${esc(top.cat)}</b>» به مبلغ <b>${money(top.amount)} تومان</b> (${faNum(Math.round(top.share))}٪ کل) بوده است.`;
+
+      return `
+        <div class="rep-insight">${insight}</div>
+        <div class="rep-split">
+          ${renderDonutSvg(brk.items, brk.total, `کل ${labelWord}`)}
+          <div class="cat-list">
+            ${brk.items.map((it, idx) => `
+              <button type="button" class="cat-row" data-drill-cat="${esc(it.cat)}" data-drill-kind="${kind}">
+                <div class="cat-row-top">
+                  <span class="cat-dot" style="background:${CHART_COLORS[idx % CHART_COLORS.length]}"></span>
+                  <span class="cat-name">${esc(it.cat)}</span>
+                  <span class="cat-cnt nums">${faNum(it.count)} مورد · ${faNum(Math.round(it.share))}٪</span>
+                  <span class="cat-val nums">${money(it.amount)} <span class="tiny muted">تومان</span></span>
+                </div>
+                <div class="cat-bar"><span style="width:${Math.max(2, it.share)}%;background:${CHART_COLORS[idx % CHART_COLORS.length]}"></span></div>
+              </button>`).join('')}
+          </div>
+        </div>
+        <p class="tiny muted" style="margin:12px 0 0">روی هر دسته کلیک کنید تا ریز همهٔ تراکنش‌های آن کار را ببینید.</p>`;
+    };
+
+    let tabBody = '';
+    if (tab === 'expense') {
+      tabBody = renderCategoryPanel('expense', rep.expBreak);
+    } else if (tab === 'income') {
+      tabBody = renderCategoryPanel('income', rep.incBreak);
+    } else if (tab === 'accounts') {
+      tabBody = table([
+        { key: 'name', label: 'کارت / حساب' },
+        { key: 'inAmt', label: `واریز (${rep.periodLabel})`, num: true },
+        { key: 'outAmt', label: `برداشت (${rep.periodLabel})`, num: true },
+        { key: 'net', label: 'تغییر خالص', num: true },
+        { key: 'balance', label: 'موجودی فعلی', num: true },
+      ], rep.accountRows.map((r) => ({
+        name: `<b>${esc(r.account.name)}</b>${r.account.bank ? `<div class="tiny muted">${esc(r.account.bank)}${r.account.cardNo ? ` · ${esc(r.account.cardNo)}` : ''}</div>` : ''}`,
+        inAmt: `<span style="color:var(--green)">+${money(r.inTotal)}</span>`,
+        outAmt: `<span style="color:var(--red)">−${money(r.outTotal)}</span>`,
+        net: `<b class="nums">${r.net >= 0 ? '+' : ''}${money(r.net)}</b>`,
+        balance: `<b class="nums">${money(r.balance)}</b>`,
+      })), { emptyState: empty('کارت یا حسابی ثبت نشده', 'از بخش «کارت‌ها و حساب‌ها» کارت‌های بانکی خود را اضافه کنید.', icon('wallet', 28)) });
+    } else {
+      tabBody = rep.methodItems.length ? table([
+        { key: 'method', label: 'روش پرداخت' },
+        { key: 'count', label: 'تعداد', num: true },
+        { key: 'inAmt', label: 'دریافتی', num: true },
+        { key: 'outAmt', label: 'پرداختی', num: true },
+        { key: 'share', label: 'سهم', num: true },
+      ], rep.methodItems.map((m) => ({
+        method: `<b>${esc(m.cat)}</b>`,
+        count: faNum(m.count),
+        inAmt: money(m.inAmt),
+        outAmt: money(m.outAmt),
+        share: `${faNum(Math.round(m.share))}٪`,
+      }))) : empty('تراکنشی در این بازه ثبت نشده', '', icon('swap', 28));
+    }
+
+    // نمودار میله‌ای ۶ ماه اخیر
+    const maxBar = Math.max(1, ...rep.sixMonths.flatMap((m) => [m.inc, m.exp]));
+    const chartHtml = `
+      <div class="rep-legend">
+        <span><i style="background:var(--green)"></i> درآمد</span>
+        <span><i style="background:var(--red)"></i> هزینه</span>
+      </div>
+      <div class="rep-bars">
+        ${rep.sixMonths.map((m) => `
+          <div class="rep-bar-col" title="${esc(m.label)} — درآمد: ${money(m.inc)} | هزینه: ${money(m.exp)}">
+            <div class="rep-bar-pair">
+              <i class="inc" style="height:${Math.round((m.inc / maxBar) * 100)}%"></i>
+              <i class="exp" style="height:${Math.round((m.exp / maxBar) * 100)}%"></i>
+            </div>
+            <span class="rep-bar-lbl">${esc(m.shortLabel)}</span>
+          </div>`).join('')}
+      </div>`;
 
     return `
+      <div class="rep-toolbar">
+        <div class="rep-periods">
+          ${PERIOD_PRESETS.map((p) => {
+            const active = p.key === 'month' ? rep.period === curMonth : rep.period === p.key;
+            return `<button type="button" class="chip" data-rep-period="${p.key === 'month' ? curMonth : p.key}"${active ? ' data-tone="blue"' : ''}>${esc(p.label)}</button>`;
+          }).join('')}
+        </div>
+        <div class="field">
+          <label class="lbl" for="rep-month-sel">انتخاب ماه مشخص</label>
+          <div class="select-wrap"><select id="rep-month-sel">
+            <option value="">— انتخاب ماه —</option>
+            ${months12.map((m) => `<option value="${m}"${m === rep.period ? ' selected' : ''}>${esc(monthKeyLabel(m))}</option>`).join('')}
+          </select></div>
+        </div>
+        <div class="field">
+          <label class="lbl" for="rep-acc-sel">فیلتر کارت / حساب</label>
+          <div class="select-wrap"><select id="rep-acc-sel">
+            <option value="">همه کارت‌ها و حساب‌ها</option>
+            ${accountOptions(state).map((a) => `<option value="${esc(a.v)}"${a.v === rep.accFilter ? ' selected' : ''}>${esc(a.t)}</option>`).join('')}
+          </select></div>
+        </div>
+      </div>
+
       <div class="grid cols-4" style="margin-bottom:var(--sp-4)">
-        ${stat({ label: 'سود ناخالص ماه جاری', value: moneyShort(monthSalesProfit(state, key)), unit: 'تومان', tone: 'green' })}
-        ${stat({ label: 'طلب از مشتریان', value: moneyShort(receivable(state)), unit: 'تومان', tone: 'blue' })}
-        ${stat({ label: 'بدهی به تأمین‌کنندگان', value: moneyShort(payable(state)), unit: 'تومان', tone: 'red' })}
-        ${stat({ label: 'ارزش انبار', value: moneyShort(stockValue(state)), unit: 'تومان', tone: 'orange' })}
+        ${stat({ label: `درآمد ${rep.periodLabel}`, value: moneyShort(rep.incBreak.total), unit: 'تومان', tone: 'green', hint: rep.incBreak.items[0] ? `بیشترین: ${rep.incBreak.items[0].cat}` : '' })}
+        ${stat({ label: `هزینه ${rep.periodLabel}`, value: moneyShort(rep.expBreak.total), unit: 'تومان', tone: 'red', hint: prevHint || (rep.expBreak.items[0] ? `بیشترین: ${rep.expBreak.items[0].cat}` : '') })}
+        ${stat({ label: 'خالص (درآمد − هزینه)', value: moneyShort(netCash), unit: 'تومان', tone: netCash >= 0 ? 'blue' : 'orange', hint: rep.totalSalesRev > 0 ? `سود فروش: ${moneyShort(rep.totalSalesProfit)} (${faNum(marginPct)}٪)` : '' })}
+        ${stat({ label: 'ارزش خالص کسب‌وکار', value: moneyShort(netWorth), unit: 'تومان', tone: 'blue', hint: `نقد ${moneyShort(cashTotal(state))} · انبار ${moneyShort(stockValue(state))}` })}
       </div>
+
+      ${tabs([
+        { key: 'expense', label: `تفکیک هزینه‌ها (${faNum(rep.expBreak.items.length)})` },
+        { key: 'income', label: `تفکیک درآمدها (${faNum(rep.incBreak.items.length)})` },
+        { key: 'accounts', label: `کارت‌ها و حساب‌ها (${faNum(state.accounts.length)})` },
+        { key: 'methods', label: 'روش‌های پرداخت' },
+      ], tab, 'data-rep-tab')}
+
+      <div style="margin-bottom:var(--sp-4)">
+        ${card({
+          title: tab === 'expense' ? `هزینه‌های ${rep.periodLabel} به تفکیک هر کار`
+            : tab === 'income' ? `درآمدهای ${rep.periodLabel} به تفکیک منبع`
+            : tab === 'accounts' ? `گردش کارت‌های بانکی و صندوق در ${rep.periodLabel}`
+            : `تراکنش‌ها به تفکیک روش پرداخت (${rep.periodLabel})`,
+          body: tabBody,
+          tight: tab === 'accounts' || tab === 'methods',
+        })}
+      </div>
+
       <div class="grid cols-sidebar">
-        ${card({ title: 'عملکرد شش ماه اخیر', tight: true, body: table([
-          { key: 'month', label: 'ماه' },
-          { key: 'income', label: 'درآمد', num: true },
-          { key: 'expense', label: 'هزینه', num: true },
-          { key: 'net', label: 'خالص', num: true },
-          { key: 'profit', label: 'سود فروش', num: true },
-        ], rows) })}
-        ${card({ title: `ترکیب هزینه ${monthKeyLabel(key)}`, body: catList.length ? `<div class="meters">${catList.map(([cat, amount]) => `
-          <div class="meter">
-            <span class="name">${esc(cat)}</span>
-            <span class="track"><span class="fill" data-tone="orange" style="width:${(amount / maxCat) * 100}%"></span></span>
-            <span class="nums small">${money(amount)}</span>
-          </div>`).join('')}</div>` : empty('هزینه‌ای ثبت نشده', '', icon('swap', 28)) })}
-      </div>
-      <div style="margin-top:var(--sp-4)">
-        ${card({ title: 'پرفروش‌ترین کالاها', tight: true, body: table([
-          { key: 'name', label: 'کالا' },
-          { key: 'qty', label: 'تعداد فروش', num: true },
-          { key: 'amount', label: 'مبلغ فروش', num: true },
-        ], top.map(([name, v]) => ({ name: esc(name), qty: faNum(v.qty), amount: money(v.amount) })),
-        { emptyState: empty('هنوز فروشی ثبت نشده', '', icon('invoice', 28)) }) })}
+        ${card({
+          title: 'روند شش ماه اخیر (درآمد در برابر هزینه)',
+          body: `${chartHtml}<div style="height:10px"></div>${table([
+            { key: 'month', label: 'ماه' },
+            { key: 'income', label: 'درآمد', num: true },
+            { key: 'expense', label: 'هزینه', num: true },
+            { key: 'net', label: 'خالص', num: true },
+            { key: 'profit', label: 'سود فروش', num: true },
+          ], rep.sixMonths.slice().reverse().map((m) => ({
+            month: esc(m.label),
+            income: money(m.inc),
+            expense: money(m.exp),
+            net: `<b class="nums" style="color:${m.net >= 0 ? 'var(--green)' : 'var(--red)'}">${money(m.net)}</b>`,
+            profit: money(m.prof),
+          })))}`,
+        })}
+        ${card({
+          title: `پرفروش‌ترین کالاها (${rep.periodLabel})`,
+          tight: true,
+          body: table([
+            { key: 'name', label: 'کالا' },
+            { key: 'qty', label: 'تعداد', num: true },
+            { key: 'amount', label: 'فروش', num: true },
+            { key: 'profit', label: 'سود', num: true },
+          ], rep.topProducts.map(([name, v]) => {
+            const mPct = v.amount > 0 ? Math.round((v.profit / v.amount) * 100) : 0;
+            return {
+              name: `<b>${esc(name)}</b><div class="tiny muted">حاشیه سود: ${faNum(mPct)}٪</div>`,
+              qty: faNum(v.qty),
+              amount: money(v.amount),
+              profit: `<span style="color:${v.profit >= 0 ? 'var(--green)' : 'var(--red)'}">${money(v.profit)}</span>`,
+            };
+          }), { emptyState: empty('در این بازه فروشی ثبت نشده', '', icon('invoice', 28)) }),
+        })}
       </div>`;
   },
 
   mount(root, ctx) {
+    root.addEventListener('change', (e) => {
+      if (e.target.id === 'rep-month-sel' && e.target.value) ctx.setParams({ period: e.target.value });
+      if (e.target.id === 'rep-acc-sel') ctx.setParams({ acc: e.target.value });
+    });
+
     root.addEventListener('click', (e) => {
-      if (!e.target.closest('[data-csv]')) return;
-      const { state } = ctx;
-      const lines = ['نوع رکورد,تاریخ,شرح,طرف حساب,مبلغ'];
-      state.txns.forEach((t) => lines.push([t.type, isoToJalali(t.date), t.cat || t.note || '', contactName(state, t.contactId), num(t.amount)].map(csvCell).join(',')));
-      state.invoices.forEach((i) => lines.push([`فاکتور ${i.kind}`, isoToJalali(i.date), `#${i.no}`, contactName(state, i.contactId), invoiceTotal(i)].map(csvCell).join(',')));
-      download(`hesabyar-full-${isoToJalali(todayIso()).replace(/\//g, '-')}.csv`, lines.join('\n'), 'text/csv;charset=utf-8');
-      toast('خروجی آماده شد');
+      const per = e.target.closest('[data-rep-period]');
+      if (per) { ctx.setParams({ period: per.dataset.repPeriod }); return; }
+
+      const tab = e.target.closest('[data-rep-tab]');
+      if (tab) { ctx.setParams({ tab: tab.dataset.repTab }); return; }
+
+      const drill = e.target.closest('[data-drill-cat]');
+      if (drill) {
+        const rep = buildReportData(ctx);
+        const kind = drill.dataset.drillKind;
+        const brk = kind === 'income' ? rep.incBreak : rep.expBreak;
+        const hit = brk.items.find((x) => x.cat === drill.dataset.drillCat);
+        if (hit) {
+          openCategoryDrilldown(ctx, {
+            cat: hit.cat, kind, items: hit.txns, total: hit.amount,
+            periodLabel: rep.periodLabel, periodKey: rep.period,
+          });
+        }
+        return;
+      }
+
+      if (e.target.closest('[data-xlsx]')) {
+        const rep = buildReportData(ctx);
+        const rows = [
+          ['بازه گزارش', rep.periodLabel, '', '', ''],
+          ['جمع درآمد', rep.incBreak.total, 'جمع هزینه', rep.expBreak.total, 'خالص: ' + (rep.incBreak.total - rep.expBreak.total)],
+          [],
+          ['نوع', 'دسته / کار', 'تعداد تراکنش', 'مبلغ (تومان)', 'سهم (درصد)'],
+          ...rep.expBreak.items.map((it) => ['هزینه', it.cat, it.count, it.amount, Math.round(it.share)]),
+          ...rep.incBreak.items.map((it) => ['درآمد', it.cat, it.count, it.amount, Math.round(it.share)]),
+          [],
+          ['تاریخ', 'نوع', 'دسته / کار', 'کارت / حساب', 'مبلغ (تومان)', 'توضیح'],
+          ...rep.txns.map((t) => [isoToJalali(t.date), t.type, t.cat || 'متفرقه', accountName(ctx.state, t.accountId), num(t.amount), t.note || '']),
+        ];
+        const bytes = buildXlsx(rows, 'گزارش مالی');
+        download(
+          `hesabyar-report-${isoToJalali(todayIso()).replace(/\//g, '-')}.xlsx`,
+          bytes,
+          'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        );
+        toast('فایل اکسل گزارش دانلود شد', 'green');
+        return;
+      }
+
+      if (e.target.closest('[data-csv]')) {
+        const rep = buildReportData(ctx);
+        const lines = ['نوع رکورد,تاریخ,دسته/کار,کارت/حساب,طرف حساب,مبلغ,توضیح'];
+        rep.txns.forEach((t) => lines.push([
+          t.type, isoToJalali(t.date), t.cat || '', accountName(ctx.state, t.accountId),
+          contactName(ctx.state, t.contactId), num(t.amount), t.note || '',
+        ].map(csvCell).join(',')));
+        download(`hesabyar-report-${isoToJalali(todayIso()).replace(/\//g, '-')}.csv`, lines.join('\n'), 'text/csv;charset=utf-8');
+        toast('خروجی CSV آماده شد', 'green');
+        return;
+      }
+
+      if (e.target.closest('[data-print-report]')) {
+        const rep = buildReportData(ctx);
+        const area = document.getElementById('print-area');
+        if (!area) return;
+        area.innerHTML = `<div class="print-doc">
+          <div class="ph">
+            <div><h2>گزارش مالی ${esc(ctx.state.settings.shop || 'حساب‌یار')}</h2><div>بازه: ${esc(rep.periodLabel)}</div></div>
+            <div>تاریخ چاپ: ${faNum(isoToJalali(todayIso()))}</div>
+          </div>
+          <table>
+            <tr><th>جمع درآمد</th><th>جمع هزینه</th><th>خالص</th><th>سود ناخالص فروش</th></tr>
+            <tr><td>${money(rep.incBreak.total)} تومان</td><td>${money(rep.expBreak.total)} تومان</td><td>${money(rep.incBreak.total - rep.expBreak.total)} تومان</td><td>${money(rep.totalSalesProfit)} تومان</td></tr>
+          </table>
+          <h3 style="margin-top:16px">تفکیک هزینه‌ها</h3>
+          <table>
+            <tr><th>دسته / کار</th><th>تعداد</th><th>سهم</th><th>مبلغ (تومان)</th></tr>
+            ${rep.expBreak.items.map((it) => `<tr><td>${esc(it.cat)}</td><td>${faNum(it.count)}</td><td>${faNum(Math.round(it.share))}٪</td><td>${money(it.amount)}</td></tr>`).join('') || '<tr><td colspan="4">هزینه‌ای ثبت نشده</td></tr>'}
+          </table>
+          <h3 style="margin-top:16px">وضعیت کارت‌ها و حساب‌ها</h3>
+          <table>
+            <tr><th>کارت / حساب</th><th>واریز در بازه</th><th>برداشت در بازه</th><th>موجودی فعلی</th></tr>
+            ${rep.accountRows.map((r) => `<tr><td>${esc(accountLabel(r.account))}</td><td>${money(r.inTotal)}</td><td>${money(r.outTotal)}</td><td>${money(r.balance)}</td></tr>`).join('') || '<tr><td colspan="4">حسابی ثبت نشده</td></tr>'}
+          </table>
+        </div>`;
+        window.print();
+      }
     });
   },
 };

@@ -40,7 +40,7 @@ const NAV = [
     label: 'مالی',
     items: [
       { key: 'money', label: 'درآمد و هزینه', icon: 'swap' },
-      { key: 'accounts', label: 'حساب‌ها', icon: 'wallet' },
+      { key: 'accounts', label: 'کارت‌ها و حساب‌ها', icon: 'wallet' },
       { key: 'cheques', label: 'چک‌ها', icon: 'cheque', badge: (state) => state.cheques.filter((c) => c.status === 'در جریان').length },
       { key: 'budgets', label: 'بودجه', icon: 'budget' },
       { key: 'docs', label: 'اسناد و مالیات', icon: 'doc' },

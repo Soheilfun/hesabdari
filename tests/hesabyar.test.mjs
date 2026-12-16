@@ -5,9 +5,13 @@ import { DatabaseSync } from 'node:sqlite';
 
 import {
   accountBalance,
+  accountSummary,
+  breakdownByCategory,
   contactBalance,
+  formatCardNumber,
   invoiceBalance,
   invoiceTotal,
+  isLedgerExpense,
   monthExpense,
   monthIncome,
   monthSalesProfit,
@@ -150,6 +154,42 @@ test('cheque settlement linked to invoice clears balance without double-counting
 test('tsToLocalIso formats timestamp in local timezone', () => {
   const localMidnight = new Date(2026, 7, 15, 0, 30, 0).getTime();
   assert.equal(tsToLocalIso(localMidnight), '2026-08-15');
+});
+
+test('formatCardNumber, accountSummary, and breakdownByCategory compute card and expense analytics accurately', () => {
+  assert.equal(formatCardNumber('۶۰۳۷۹۹۱۸۱۲۳۴۵۶۷۸'), '6037-9918-1234-5678');
+
+  const state = {
+    accounts: [
+      { id: 'melli', name: 'کارت بانک ملی من', bank: 'بانک ملی', opening: 1_000_000 },
+      { id: 'mellat', name: 'کارت بانک ملت', bank: 'بانک ملت', opening: 500_000 },
+    ],
+    txns: [
+      { id: 't1', type: 'هزینه', cat: 'حمل و نقل', amount: 200_000, accountId: 'melli' },
+      { id: 't2', type: 'هزینه', cat: 'حمل و نقل', amount: 300_000, accountId: 'melli' },
+      { id: 't3', type: 'هزینه', cat: 'اجاره مغازه', amount: 500_000, accountId: 'mellat' },
+      { id: 't4', type: 'درآمد', cat: 'فروش کالا', amount: 800_000, accountId: 'melli' },
+      { id: 't5', type: 'انتقال', amount: 250_000, accountId: 'melli', toAccountId: 'mellat' },
+      { id: 't6', type: 'هزینه', cat: 'پرداخت بدهی', amount: 400_000, accountId: 'melli', settle: true },
+    ],
+  };
+
+  const brk = breakdownByCategory(state.txns, isLedgerExpense);
+  // تسویه بدهی (settle: true) در هزینهٔ واقعی شمرده نمی‌شود -> ۵۰۰ حمل و نقل + ۵۰۰ اجاره = ۱٬۰۰۰٬۰۰۰
+  assert.equal(brk.total, 1_000_000);
+  assert.equal(brk.items.length, 2);
+  assert.equal(brk.items[0].amount, 500_000);
+  assert.equal(Math.round(brk.items[0].share), 50);
+
+  const melliSum = accountSummary('melli', state);
+  assert.equal(melliSum.inTotal, 800_000);
+  assert.equal(melliSum.outTotal, 1_150_000); // 200 + 300 + 250 (انتقال) + 400 (تسویه)
+  assert.equal(melliSum.balance, 650_000); // 1,000,000 + 800,000 - 1,150,000
+
+  const mellatSum = accountSummary('mellat', state);
+  assert.equal(mellatSum.inTotal, 250_000);
+  assert.equal(mellatSum.outTotal, 500_000);
+  assert.equal(mellatSum.balance, 250_000);
 });
 
 /* ========================== ۲. تست‌های اکسل (.xlsx) ========================== */

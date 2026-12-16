@@ -1,5 +1,5 @@
 /* Service worker — پوسته برنامه آفلاین کار می‌کند؛ درخواست‌های API و دامنه‌های خارجی کش/رهگیری نمی‌شوند. */
-const CACHE = 'hesabyar-shell-v2-5';
+const CACHE = 'hesabyar-shell-v2-6';
 const SHELL = [
   '/', '/index.html', '/app.html', '/admin.html', '/manifest.webmanifest',
   '/assets/app.css', '/assets/landing.css', '/assets/hero.jpg', '/assets/logo.svg',
