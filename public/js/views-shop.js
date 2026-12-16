@@ -21,6 +21,11 @@ const STATUS_TONE = {
 };
 
 const orderDate = (o) => (o.date ? o.date : tsToLocalIso(o.createdAt));
+const shopPath = (ctx) => {
+  const slug = ctx?.store?.tenant?.slug || '';
+  return `/shop.html${slug ? `?s=${encodeURIComponent(slug)}` : ''}`;
+};
+const shopUrl = (ctx) => `${location.origin}${shopPath(ctx)}`;
 const orderTotal = (o) => (o.items || []).reduce((s, it) => s + num(it.qty) * num(it.price), 0);
 const itemsLabel = (o) => (o.items || []).map((it) => `${it.desc} ×${faNum(num(it.qty))}`).join('، ');
 const nextInvoiceNo = (state) => String(Math.max(1000, ...state.invoices.map((i) => num(i.no) || 0)) + 1);
@@ -264,7 +269,7 @@ export const orders = {
         ], rows, {
           emptyState: empty(
             'سفارشی در این دسته نیست',
-            'لینک /shop.html را برای مشتری‌ها بفرستید تا سفارش‌هایشان اینجا بیاید.',
+            `لینک ${shopPath(ctx)} را برای مشتری‌ها بفرستید تا سفارش‌هایشان اینجا بیاید.`,
             icon('cart', 28),
           ),
         }),
@@ -281,7 +286,7 @@ export const orders = {
 
     root.addEventListener('click', async (e) => {
       if (e.target.closest('[data-open-shop]')) {
-        const link = `${location.origin}/shop.html`;
+        const link = shopUrl(ctx);
         let win = null;
         try { win = window.open(link, '_blank', 'noopener'); } catch { win = null; }
         if (!win) location.href = link;
@@ -351,7 +356,7 @@ export const orders = {
       }
 
       if (e.target.closest('[data-copy-link]')) {
-        const link = `${location.origin}/shop.html`;
+        const link = shopUrl(ctx);
         try {
           await navigator.clipboard.writeText(link);
           toast('لینک کپی شد', 'green');

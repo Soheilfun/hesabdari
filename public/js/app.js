@@ -3,7 +3,7 @@
  */
 
 import { api, auth, store } from './data.js';
-import { $, closeDrawer, confirmDialog, icon, openDrawer, toast } from './ui.js';
+import { $, banner, card, closeDrawer, confirmDialog, icon, openDrawer, select, text, textarea, toast } from './ui.js';
 import { debounce, esc, faNum } from './core.js';
 import { bulk, dashboard, invoices, products } from './views-sales.js';
 import { accounts, budgets, cheques, contacts, docs, money_, reports, settings } from './views-finance.js';
@@ -54,6 +54,94 @@ const NAV = [
 
 const MOBILE_PRIMARY_TABS = ['dashboard', 'invoices', 'products', 'chat'];
 
+/* ------------------------- سطح دسترسی پلن‌ها ------------------------- */
+
+const ROUTE_FEATURE = {
+  cheques: 'financePro',
+  budgets: 'financePro',
+  docs: 'financePro',
+  reports: 'financePro',
+  bulk: 'bulkExcel',
+  orders: 'shop',
+  chat: 'aiChat',
+};
+
+const FEATURE_META = {
+  financePro: {
+    title: 'امکانات مالی پیشرفته',
+    desc: 'مدیریت چک‌ها با یادآور سررسید، بودجه‌بندی ماهانه، اسناد مالیاتی و گزارش‌های سود و زیان در پلن «حرفه‌ای» به بالا فعال است.',
+    plan: 'pro',
+    planName: 'حرفه‌ای',
+  },
+  bulkExcel: {
+    title: 'صفحهٔ اکسل ورود گروهی کالا',
+    desc: 'ورود سریع کالاها با صفحهٔ اکسل داخل سایت و وارد کردن فایل‌های .xlsx در پلن «حرفه‌ای» به بالا فعال است.',
+    plan: 'pro',
+    planName: 'حرفه‌ای',
+  },
+  shop: {
+    title: 'ویترین فروشگاه آنلاین و سفارش‌ها',
+    desc: 'ساخت صفحهٔ اختصاصی فروشگاه متصل به موجودی انبار و دریافت آنلاین سفارش مشتری‌ها در پلن «حرفه‌ای» به بالا فعال است.',
+    plan: 'pro',
+    planName: 'حرفه‌ای',
+  },
+  aiChat: {
+    title: 'دستیار هوشمند حسابداری (AI)',
+    desc: 'ثبت فاکتور، تغییر قیمت‌ها و تحلیل سود و انبار با دستور فارسی در پلن «هوشمند (VIP)» فعال است.',
+    plan: 'vip',
+    planName: 'هوشمند (VIP)',
+  },
+};
+
+function hasFeature(featureKey) {
+  if (!featureKey) return true;
+  const f = store.tenant?.features;
+  if (!f) return true;
+  return f[featureKey] !== false;
+}
+
+function openUpgradeDrawer(defaultPlan = 'pro') {
+  const t = store.tenant || {};
+  const s = store.state.settings || {};
+  openDrawer({
+    title: 'درخواست ارتقای پلن یا تمدید اشتراک',
+    submitLabel: 'ارسال درخواست',
+    body: `
+      <p class="small muted" style="margin-bottom:12px">درخواست شما مستقیم به پنل مدیریت ارسال می‌شود و پس از هماهنگی، امکانات جدید روی همین حساب فعال می‌گردد.</p>
+      <div class="form-grid">
+        ${text('name', 'نام و نام خانوادگی', t.name || s.owner || '')}
+        ${text('shopName', 'نام مغازه', t.shopName || s.shop || '')}
+        ${text('phone', 'شماره تماس', t.phone || s.phone || '', { attrs: 'dir="ltr" inputmode="tel"' })}
+        ${text('email', 'ایمیل (اختیاری)', t.email || '', { attrs: 'dir="ltr" inputmode="email"' })}
+        ${select('plan', 'پلن مورد نظر', [
+          { v: 'starter', t: 'پایه (۱۹۹ هزار تومان / ماه)' },
+          { v: 'pro', t: 'حرفه‌ای (۳۴۹ هزار تومان / ماه)' },
+          { v: 'vip', t: 'هوشمند VIP (۵۴۹ هزار تومان / ماه)' },
+        ], defaultPlan, { span: true })}
+        ${textarea('note', 'توضیحات یا ماژول‌های دلخواه (اختیاری)', t.username ? `نام کاربری فعلی: ${t.username}` : '')}
+      </div>
+      <div class="gate-error" id="upg-err" style="margin-top:8px"></div>`,
+    onSubmit(vals, { form, close }) {
+      const errEl = $('#upg-err', form);
+      if (errEl) errEl.textContent = '';
+      const btn = form.closest('.drawer')?.querySelector('[data-submit]');
+      if (btn) btn.disabled = true;
+      api.requestPanel(vals)
+        .then(() => {
+          toast('درخواست ارتقا ثبت شد؛ به‌زودی با شما تماس می‌گیریم.', 'green');
+          close();
+        })
+        .catch((err) => {
+          if (errEl) errEl.textContent = err.message || 'خطا در ارسال درخواست';
+        })
+        .finally(() => {
+          if (btn) btn.disabled = false;
+        });
+      return false;
+    },
+  });
+}
+
 /* --------------------------------- وضعیت --------------------------------- */
 
 const ui = { route: 'dashboard', params: {}, query: '' };
@@ -89,10 +177,11 @@ function openMobileMenu() {
       <div class="mobile-menu-grid">
         ${group.items.map((item) => {
           const count = item.badge?.(state) || 0;
+          const locked = !hasFeature(ROUTE_FEATURE[item.key]);
           return `<button type="button" class="mobile-menu-item${item.key === ui.route ? ' is-active' : ''}" data-menu-route="${item.key}">
             <span class="ico">${icon(item.icon, 20)}</span>
             <span class="txt">${esc(item.label)}</span>
-            ${count ? `<span class="badge">${faNum(count)}</span>` : ''}
+            ${locked ? '<span class="badge" style="opacity:.7">ارتقا</span>' : (count ? `<span class="badge">${faNum(count)}</span>` : '')}
           </button>`;
         }).join('')}
       </div>
@@ -123,10 +212,11 @@ function renderNav() {
       <div class="label">${esc(group.label)}</div>
       ${group.items.map((item) => {
         const count = item.badge?.(state) || 0;
+        const locked = !hasFeature(ROUTE_FEATURE[item.key]);
         return `<button type="button" class="nav-item" data-route="${item.key}"${item.key === ui.route ? ' aria-current="page"' : ''} title="${esc(item.label)}">
           <span class="ico">${icon(item.icon, 19)}</span>
           <span class="txt">${esc(item.label)}</span>
-          ${count ? `<span class="badge">${faNum(count)}</span>` : ''}
+          ${locked ? '<span class="badge" style="opacity:.7">ارتقا</span>' : (count ? `<span class="badge">${faNum(count)}</span>` : '')}
         </button>`;
       }).join('')}
     </div>`).join('');
@@ -145,28 +235,79 @@ function renderNav() {
     <span>منو</span>
   </button>`;
 
-  $('#brand-name').textContent = state.settings.shop || 'حساب‌یار';
-  $('#brand-sub').textContent = state.settings.owner || 'حسابداری مغازه';
+  $('#brand-name').textContent = state.settings.shop || store.tenant?.shopName || 'حساب‌یار';
+  $('#brand-sub').textContent = state.settings.owner || store.tenant?.name || 'حسابداری مغازه';
+  const verEl = $('#brand-ver');
+  if (verEl) {
+    if (store.tenant?.planName) {
+      const daysTxt = store.tenant.daysLeft !== null && store.tenant.daysLeft !== undefined
+        ? ` · ${faNum(store.tenant.daysLeft)} روز`
+        : '';
+      verEl.textContent = `${store.tenant.planName}${daysTxt}`;
+    } else {
+      verEl.textContent = 'نسخه ۲.۱';
+    }
+  }
+}
+
+function planNoticeHtml() {
+  const t = store.tenant;
+  if (!t || t.daysLeft === null || t.daysLeft === undefined) return '';
+  if (t.plan !== 'trial' && t.daysLeft > 5) return '';
+  const tone = t.daysLeft <= 2 ? 'orange' : 'blue';
+  const msg = t.plan === 'trial'
+    ? `دورهٔ آزمایشی رایگان شما فعال است — <b>${faNum(t.daysLeft)} روز</b> باقی مانده (سقف ${faNum(t.features?.maxProducts || 50)} کالا).`
+    : `تنها <b>${faNum(t.daysLeft)} روز</b> تا پایان اعتبار اشتراک «${esc(t.planName || '')}» باقی مانده است.`;
+  return `<div style="margin-bottom:var(--sp-4)">${banner(
+    msg,
+    tone,
+    icon('clock'),
+    '<button type="button" class="btn btn-sm btn-primary" data-open-upgrade="pro">ارتقا / تمدید</button>',
+  )}</div>`;
+}
+
+function lockedViewHtml(featureKey) {
+  const meta = FEATURE_META[featureKey] || {
+    title: 'این بخش در پلن فعلی قفل است',
+    desc: 'برای استفاده از این امکان، پلن خود را ارتقا دهید.',
+    plan: 'pro',
+    planName: 'حرفه‌ای',
+  };
+  return card({
+    body: `
+      <div class="empty" style="padding:36px 16px">
+        <div class="ico" aria-hidden="true">${icon('sparkle', 32)}</div>
+        <div class="t">${esc(meta.title)}</div>
+        <div class="small" style="max-width:460px;margin:8px auto 18px;line-height:1.8">${esc(meta.desc)}</div>
+        <div class="cluster" style="justify-content:center;gap:10px">
+          <button type="button" class="btn btn-primary" data-open-upgrade="${esc(meta.plan)}">درخواست ارتقا به پلن ${esc(meta.planName)}</button>
+          <a class="btn" href="/#pricing" target="_blank" rel="noopener">مقایسه پلن‌ها و قیمت</a>
+        </div>
+      </div>`,
+  });
 }
 
 function render() {
   const view = VIEWS[ui.route];
   const page = $('#page');
   const subtitle = typeof view.subtitle === 'function' ? view.subtitle(ctx) : '';
+  const reqFeature = ROUTE_FEATURE[ui.route];
+  const locked = !hasFeature(reqFeature);
 
   page.innerHTML = `
     <div class="page-inner">
+      ${planNoticeHtml()}
       <div class="page-head">
         <div>
           <h1>${esc(view.title)}</h1>
           ${subtitle ? `<div class="title-sub">${esc(subtitle)}</div>` : ''}
         </div>
-        <div class="actions">${view.actions ? view.actions(ctx) : ''}</div>
+        <div class="actions">${!locked && view.actions ? view.actions(ctx) : ''}</div>
       </div>
-      <div id="view-root">${view.render(ctx)}</div>
+      <div id="view-root">${locked ? lockedViewHtml(reqFeature) : view.render(ctx)}</div>
     </div>`;
 
-  view.mount?.($('.page-inner', page), ctx);
+  if (!locked) view.mount?.($('.page-inner', page), ctx);
 
   renderNav();
   document.title = `${view.title} — ${store.state.settings.shop || 'حساب‌یار'}`;
@@ -192,7 +333,8 @@ function renderSync(status) {
   if (!chip) return;
   if (status.syncing) { chip.dataset.state = 'syncing'; label.textContent = 'در حال همگام‌سازی'; return; }
   if (!status.online) { chip.dataset.state = 'offline'; label.textContent = status.pending ? `آفلاین — ${faNum(status.pending)} در صف` : 'آفلاین'; return; }
-  if (status.error) { chip.dataset.state = 'error'; label.textContent = 'خطای اتصال'; return; }
+  if (status.error) { chip.dataset.state = 'error'; chip.title = status.error; label.textContent = 'خطای اتصال'; return; }
+  chip.title = 'همگام‌سازی دوباره';
   chip.dataset.state = 'ok';
   if (status.pending) { label.textContent = `${faNum(status.pending)} در صف`; return; }
   label.textContent = status.lastSync ? 'همگام' : 'آماده';
@@ -204,7 +346,7 @@ function showGate(message = '') {
   $('#app').classList.add('is-hidden');
   $('#gate').classList.remove('is-hidden');
   $('#gate-error').textContent = message;
-  $('#gate-pass').focus();
+  ($('#gate-user') || $('#gate-pass'))?.focus();
 }
 
 async function showApp({ skipSync = false } = {}) {
@@ -236,6 +378,8 @@ function bindShell() {
     if (inv) invoices.openForm(ctx, null);
     const qs = e.target.closest('[data-quick-sale]');
     if (qs) products.quickSale(ctx);
+    const upg = e.target.closest('[data-open-upgrade]');
+    if (upg) openUpgradeDrawer(upg.dataset.openUpgrade || 'pro');
   });
 
   window.addEventListener('hashchange', () => { readHash(); render(); $('#page').focus(); });
@@ -262,7 +406,10 @@ function bindShell() {
     showGate('از حساب خارج شدید.');
   });
 
-  $('#sync-chip').addEventListener('click', () => store.sync());
+  $('#sync-chip').addEventListener('click', () => {
+    if (store.status.error) toast(store.status.error, 'red');
+    store.sync();
+  });
 
   $('#global-search').addEventListener('input', debounce((e) => {
     ui.query = e.target.value.trim();
@@ -288,30 +435,42 @@ function bindShell() {
     }
     render();
   }, 120));
-  store.addEventListener('unauthorized', () => { auth.token = ''; seenOrderIds = null; showGate('ورود منقضی شده است؛ دوباره وارد شوید.'); });
+  store.addEventListener('unauthorized', (e) => {
+    auth.token = '';
+    seenOrderIds = null;
+    showGate(e.detail || 'ورود منقضی شده است؛ دوباره وارد شوید.');
+  });
 }
 
 function bindGate() {
   $('#gate-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     const button = $('#gate-submit');
+    const username = ($('#gate-user')?.value || '').trim();
     const password = $('#gate-pass').value;
     if (!password) { $('#gate-error').textContent = 'رمز عبور را وارد کنید.'; return; }
     button.disabled = true;
     button.textContent = 'در حال ورود…';
     try {
-      const res = await api.login(password);
+      const prevTenantId = store.tenant?.id || '';
+      const res = await api.login(username, password);
+      if (prevTenantId && res.tenant?.id && prevTenantId !== res.tenant.id) {
+        store.clearLocal();
+      }
       auth.token = res.token;
+      store.setTenant(res.tenant || null);
       $('#gate-pass').value = '';
       $('#gate-error').textContent = '';
       await store.bootstrap();
       await showApp({ skipSync: true });
-      toast('خوش آمدید', 'green');
+      toast(`خوش آمدید${res.tenant?.name ? `، ${res.tenant.name}` : ''}`, 'green');
     } catch (err) {
-      $('#gate-error').textContent = err.status === 401 ? 'رمز عبور نادرست است.' : (err.message || 'خطا در اتصال به سرور.');
+      $('#gate-error').textContent = err.status === 401
+        ? (err.message || 'نام کاربری یا رمز عبور نادرست است.')
+        : (err.message || 'خطا در اتصال به سرور.');
     } finally {
       button.disabled = false;
-      button.textContent = 'ورود';
+      button.textContent = 'ورود به پنل';
     }
   });
 }
@@ -326,11 +485,16 @@ async function boot() {
 
   if (!auth.token) { showGate(); return; }
   try {
-    await api.session();
+    const sess = await api.session();
+    if (sess.tenant) store.setTenant(sess.tenant);
     await showApp();
   } catch (err) {
-    if (err.status === 401) { auth.token = ''; showGate('برای ادامه، دوباره وارد شوید.'); }
-    else { await showApp(); } // آفلاین: با کش محلی ادامه می‌دهیم
+    if (err.status === 401 || err.code === 'subscription_expired' || err.code === 'account_suspended') {
+      auth.token = '';
+      showGate(err.message || 'برای ادامه، دوباره وارد شوید.');
+    } else {
+      await showApp(); // آفلاین: با کش محلی ادامه می‌دهیم
+    }
   }
 }
 

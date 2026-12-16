@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="fa" dir="rtl" data-theme="light">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#FFFFFF" />
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0D101A" />
+<meta name="color-scheme" content="light dark" />
+<meta name="description" content="حساب‌یار — پنل حسابداری و مدیریت انبار فروشگاه" />
+<title>حساب‌یار — پنل کاربری</title>
+<link rel="manifest" href="/manifest.webmanifest" />
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%232B59FF'/%3E%3Ctext x='32' y='44' font-size='34' text-anchor='middle' fill='white' font-family='sans-serif'%3E%D8%AD%3C/text%3E%3C/svg%3E" />
+<link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin />
+<link rel="dns-prefetch" href="https://cdn.jsdelivr.net" />
+<link rel="stylesheet" href="/assets/app.css" />
+<script>
+  // تم قبل از رندر اعمال می‌شود تا پرش رنگ رخ ندهد
+  try {
+    var t = localStorage.getItem('hesabyar.theme');
+    if (!t) t = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+    document.documentElement.dataset.theme = t;
+  } catch (e) {}
+</script>
+</head>
+<body>
+
+<!-- صفحه ورود چندکاربره -->
+<main id="gate" class="gate is-hidden">
+  <form class="gate-card" id="gate-form" novalidate>
+    <div class="mark" aria-hidden="true">ح</div>
+    <h1 style="font-size:1.3rem">ورود به پنل حساب‌یار</h1>
+    <p>نام کاربری (یا ایمیل) و رمز عبور خود را وارد کنید.</p>
+    <div class="field" style="text-align:start">
+      <label class="lbl" for="gate-user">نام کاربری یا ایمیل</label>
+      <input id="gate-user" name="username" type="text" dir="ltr" autocomplete="username" placeholder="abzar_rezaei (برای رمز اصلی خالی بگذارید)" />
+    </div>
+    <div class="field" style="text-align:start">
+      <label class="lbl" for="gate-pass">رمز عبور</label>
+      <input id="gate-pass" name="password" type="password" autocomplete="current-password" placeholder="••••••••" />
+    </div>
+    <div class="gate-error" id="gate-error" role="alert"></div>
+    <button class="btn btn-primary btn-block" type="submit" id="gate-submit">ورود به پنل</button>
+    <div class="cluster" style="justify-content:center;gap:14px;margin-top:16px;font-size:0.86rem">
+      <a href="/#trial" style="color:var(--primary);text-decoration:none;font-weight:600">شروع تست رایگان ۷ روزه</a>
+      <span class="muted">·</span>
+      <a href="/" style="color:var(--muted);text-decoration:none">صفحه اصلی</a>
+    </div>
+    <p class="tiny muted" style="margin-top:14px">اطلاعات هر فروشگاه کاملاً جداگانه روی سرور ذخیره می‌شود.</p>
+  </form>
+</main>
+
+<!-- پوسته برنامه -->
+<div id="app" class="app is-hidden">
+  <aside class="rail" id="rail">
+    <div class="rail-brand">
+      <div class="mark" aria-hidden="true">ح</div>
+      <div class="meta">
+        <div class="name" id="brand-name">حساب‌یار</div>
+        <div class="sub" id="brand-sub">حسابداری مغازه</div>
+        <div class="ver" id="brand-ver" title="همگام‌سازی خودکار فعال است">نسخه ۲.۱</div>
+      </div>
+    </div>
+    <nav id="nav" aria-label="منوی اصلی"></nav>
+  </aside>
+
+  <div class="content">
+    <header class="topbar">
+      <div class="topbar-brand" aria-hidden="true"><span class="mark">ح</span></div>
+      <div class="search">
+        <span class="ico" aria-hidden="true"><svg class="i" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="6.6"/><path d="m15.9 15.9 4.6 4.6"/></svg></span>
+        <input id="global-search" type="search" placeholder="جست‌وجوی کالا، فاکتور یا طرف حساب…" aria-label="جست‌وجو" />
+      </div>
+      <div class="push cluster">
+        <button type="button" class="sync" id="sync-chip" data-state="ok" title="همگام‌سازی دوباره">
+          <span class="dot" aria-hidden="true"></span><span id="sync-text">همگام</span>
+        </button>
+        <button type="button" class="btn btn-ghost btn-icon" id="theme-btn" aria-label="تغییر تم"><svg class="i" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="12" cy="12" r="8.6"/><path d="M12 3.4v17.2a8.6 8.6 0 0 0 0-17.2Z" fill="currentColor" stroke="none"/></svg></button>
+        <button type="button" class="btn btn-ghost btn-icon" id="lock-btn" aria-label="خروج"><svg class="i" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M12 3.2v8.4"/><path d="M7.1 6.4a7.6 7.6 0 1 0 9.8 0"/></svg></button>
+      </div>
+    </header>
+
+    <main id="page" class="page" tabindex="-1"></main>
+  </div>
+
+  <nav class="tabbar" id="tabbar" aria-label="منوی موبایل"></nav>
+</div>
+
+<div id="print-area" aria-hidden="true"></div>
+
+<script type="module" src="/js/app.js"></script>
+</body>
+</html>

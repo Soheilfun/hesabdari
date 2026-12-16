@@ -425,3 +425,315 @@ test('handleChat generates 9-char alphanumeric tool_call_id compatible with Mist
     globalThis.fetch = origFetch;
   }
 });
+
+/* ========================== ۵. تست‌های چندکاربره (SaaS)، OTP و پنل مدیریت ========================== */
+
+test('7-day trial registration sends OTP via Resend, validates code, and creates isolated trial tenant', async () => {
+  const DB = createD1Mock(SCHEMA_SQL);
+  const env = {
+    DB,
+    AUTH_SECRET: 'super-secret-key-123456',
+    RESEND_API_KEY: 're_test_123',
+    EMAIL_FROM: 'HesabYar <noreply@hesabyar.test>',
+  };
+
+  let sentEmail = null;
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    if (String(url).includes('api.resend.com')) {
+      sentEmail = JSON.parse(init.body);
+      return new Response(JSON.stringify({ id: 'email_1' }), { status: 200 });
+    }
+    throw new Error(`Unexpected fetch: ${url}`);
+  };
+
+  try {
+    const sendRes = await onRequest({
+      request: makeReq('auth/register/send-code', {
+        method: 'POST',
+        body: {
+          name: 'حسین کریمی',
+          shopName: 'ابزار کریمی',
+          username: 'karimi_tools',
+          password: 'password123',
+          email: 'karimi@example.com',
+          phone: '09123456789',
+        },
+      }),
+      env,
+    });
+    assert.equal(sendRes.status, 200);
+    const sendData = await sendRes.json();
+    assert.equal(sendData.ok, true);
+    assert.equal(sendData.sent, true);
+    assert.equal(sendData.devCode, undefined);
+    assert.ok(sentEmail);
+    assert.deepEqual(sentEmail.to, ['karimi@example.com']);
+
+    const codeMatch = sentEmail.html.match(/\b(\d{6})\b/);
+    assert.ok(codeMatch, '6-digit OTP must be present in email HTML');
+    const code = codeMatch[1];
+
+    // کد اشتباه باید رد شود
+    const badRes = await onRequest({
+      request: makeReq('auth/register/verify', {
+        method: 'POST',
+        body: { email: 'karimi@example.com', code: '000000' },
+      }),
+      env,
+    });
+    assert.equal(badRes.status, 400);
+
+    // کد صحیح باید پنل ۷ روزه بسازد و توکن بدهد
+    const okRes = await onRequest({
+      request: makeReq('auth/register/verify', {
+        method: 'POST',
+        body: { email: 'karimi@example.com', code },
+      }),
+      env,
+    });
+    assert.equal(okRes.status, 200);
+    const okData = await okRes.json();
+    assert.ok(okData.token);
+    assert.equal(okData.tenant.username, 'karimi_tools');
+    assert.equal(okData.tenant.plan, 'trial');
+    assert.equal(okData.tenant.daysLeft, 7);
+
+    // ورود با نام کاربری و رمز عبور باید کار کند
+    const loginRes = await onRequest({
+      request: makeReq('auth/login', {
+        method: 'POST',
+        body: { username: 'karimi_tools', password: 'password123' },
+      }),
+      env,
+    });
+    assert.equal(loginRes.status, 200);
+    const loginData = await loginRes.json();
+    assert.equal(loginData.tenant.username, 'karimi_tools');
+
+    // ثبت‌نام مجدد با همان نام کاربری باید 409 بدهد
+    const dupRes = await onRequest({
+      request: makeReq('auth/register/send-code', {
+        method: 'POST',
+        body: {
+          name: 'شخص دوم',
+          shopName: 'مغازه دوم',
+          username: 'karimi_tools',
+          password: 'password123',
+          email: 'other@example.com',
+          phone: '09120000000',
+        },
+      }),
+      env,
+    });
+    assert.equal(dupRes.status, 409);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('Multi-tenant isolation, feature gating, plan limits, admin panel & tenant storefront', async () => {
+  const DB = createD1Mock(SCHEMA_SQL);
+  const env = {
+    DB,
+    APP_PASSWORD: 'owner-pass',
+    ADMIN_PASSWORD: 'admin-super-pass',
+    AUTH_SECRET: 'super-secret-key-123456',
+  };
+
+  // ۱) ثبت درخواست پنل از صفحه اصلی
+  const reqRes = await onRequest({
+    request: makeReq('request-panel', {
+      method: 'POST',
+      body: { name: 'مهدی نادری', shopName: 'فروشگاه نادری', phone: '09121112233', email: 'n@example.com', plan: 'pro', note: 'نیاز به فروشگاه آنلاین' },
+    }),
+    env,
+  });
+  assert.equal(reqRes.status, 200);
+  const { id: requestId } = await reqRes.json();
+
+  // ۲) ورود ادمین و مشاهده درخواست
+  const admLogin = await onRequest({
+    request: makeReq('admin/login', { method: 'POST', body: { password: 'admin-super-pass' } }),
+    env,
+  });
+  assert.equal(admLogin.status, 200);
+  const { token: adminToken } = await admLogin.json();
+
+  const ovRes = await onRequest({ request: makeReq('admin/overview', { token: adminToken }), env });
+  assert.equal(ovRes.status, 200);
+  const ov = await ovRes.json();
+  assert.equal(ov.stats.newRequests, 1);
+  assert.equal(ov.requests[0].id, requestId);
+
+  // ۳) ساخت دو مستأجر: Tenant A (پلن حرفه‌ای با فروشگاه) و Tenant B (پلن پایه بدون فروشگاه و AI و سقف ۲ کالا)
+  const createA = await onRequest({
+    request: makeReq('admin/tenants', {
+      method: 'POST',
+      token: adminToken,
+      body: {
+        name: 'مهدی نادری', shopName: 'فروشگاه نادری', username: 'naderi',
+        password: 'passA123', phone: '09121112233', plan: 'pro', durationDays: 30, requestId,
+      },
+    }),
+    env,
+  });
+  assert.equal(createA.status, 201);
+  const tenantA = (await createA.json()).tenant;
+
+  const createB = await onRequest({
+    request: makeReq('admin/tenants', {
+      method: 'POST',
+      token: adminToken,
+      body: {
+        name: 'رضا شریفی', shopName: 'مغازه شریفی', username: 'sharifi',
+        password: 'passB123', phone: '09124445566', plan: 'starter', durationDays: 30,
+        features: { maxProducts: 2 },
+      },
+    }),
+    env,
+  });
+  assert.equal(createB.status, 201);
+  const tenantB = (await createB.json()).tenant;
+
+  // بررسی اینکه درخواست پنل A خودکار approved شده باشد
+  const ov2 = await (await onRequest({ request: makeReq('admin/overview', { token: adminToken }), env })).json();
+  assert.equal(ov2.requests.find((r) => r.id === requestId).status, 'approved');
+
+  // ۴) ورود هر دو کاربر و همگام‌سازی رکورد با شناسه یکسان ('settings' و 'p1') — بدون تداخل
+  const tokA = (await (await onRequest({
+    request: makeReq('auth/login', { method: 'POST', body: { username: 'naderi', password: 'passA123' } }),
+    env,
+  })).json()).token;
+  const tokB = (await (await onRequest({
+    request: makeReq('auth/login', { method: 'POST', body: { username: 'sharifi', password: 'passB123' } }),
+    env,
+  })).json()).token;
+
+  const now = Date.now();
+  await onRequest({
+    request: makeReq('sync', {
+      method: 'POST',
+      token: tokA,
+      body: {
+        since: 0,
+        ops: [
+          { id: 'settings', type: 'settings', data: { id: 'settings', shop: 'فروشگاه نادری' }, updatedAt: now },
+          { id: 'p1', type: 'product', data: { id: 'p1', name: 'دریل نادری', sell: 2000000, stock: 4 }, updatedAt: now },
+        ],
+      },
+    }),
+    env,
+  });
+
+  await onRequest({
+    request: makeReq('sync', {
+      method: 'POST',
+      token: tokB,
+      body: {
+        since: 0,
+        ops: [
+          { id: 'settings', type: 'settings', data: { id: 'settings', shop: 'مغازه شریفی' }, updatedAt: now },
+          { id: 'p1', type: 'product', data: { id: 'p1', name: 'آچار شریفی', sell: 300000, stock: 10 }, updatedAt: now },
+          { id: 'p2', type: 'product', data: { id: 'p2', name: 'پیچ شریفی', sell: 50000, stock: 20 }, updatedAt: now },
+        ],
+      },
+    }),
+    env,
+  });
+
+  // ایزولاسیون کامل: A فقط کالای خودش را می‌بیند
+  const stateA = await (await onRequest({ request: makeReq('state?since=0', { token: tokA }), env })).json();
+  const prodA = stateA.records.filter((r) => r.type === 'product');
+  assert.equal(prodA.length, 1);
+  assert.equal(prodA[0].id, 'p1');
+  assert.equal(prodA[0].data.name, 'دریل نادری');
+
+  // ۵) محدودیت سقف کالا در پلن B (سقف ۲ پر شده -> کالای ۳ باید 403 plan_limit بدهد)
+  const limitRes = await onRequest({
+    request: makeReq('sync', {
+      method: 'POST',
+      token: tokB,
+      body: {
+        since: 0,
+        ops: [{ id: 'p3', type: 'product', data: { id: 'p3', name: 'کالای سوم', sell: 1000, stock: 1 }, updatedAt: now }],
+      },
+    }),
+    env,
+  });
+  assert.equal(limitRes.status, 403);
+  assert.equal((await limitRes.json()).error.code, 'plan_limit');
+
+  // ۶) Feature Gating: دستیار هوشمند و فروشگاه آنلاین برای B قفل است
+  const chatLocked = await onRequest({
+    request: makeReq('chat', { method: 'POST', token: tokB, body: { contents: [] } }),
+    env,
+  });
+  assert.equal(chatLocked.status, 403);
+  assert.equal((await chatLocked.json()).error.code, 'feature_locked');
+
+  const shopBLocked = await onRequest({
+    request: makeReq(`shop/catalog?s=${tenantB.slug}`),
+    env,
+  });
+  assert.equal(shopBLocked.status, 403);
+  assert.equal((await shopBLocked.json()).error.code, 'shop_disabled');
+
+  // ۷) ویترین فروشگاه اختصاصی A کار می‌کند و سفارش مشتری از موجودی A کم می‌کند
+  const shopACat = await onRequest({ request: makeReq(`shop/catalog?s=${tenantA.slug}`), env });
+  assert.equal(shopACat.status, 200);
+  const catA = await shopACat.json();
+  assert.equal(catA.shop.name, 'فروشگاه نادری');
+  assert.equal(catA.products.length, 1);
+  assert.equal(catA.products[0].id, 'p1');
+
+  const orderA = await onRequest({
+    request: makeReq('shop/order', {
+      method: 'POST',
+      body: { slug: tenantA.slug, name: 'خریدار تست', phone: '09129998877', items: [{ id: 'p1', qty: 2 }] },
+    }),
+    env,
+  });
+  assert.equal(orderA.status, 200);
+
+  // موجودی p1 برای A باید ۲ شده باشد، ولی برای B همچنان ۱۰ باشد
+  const stateA2 = await (await onRequest({ request: makeReq('state?since=0', { token: tokA }), env })).json();
+  assert.equal(stateA2.records.find((r) => r.id === 'p1').data.stock, 2);
+  assert.equal(stateA2.records.filter((r) => r.type === 'order').length, 1);
+
+  const stateB2 = await (await onRequest({ request: makeReq('state?since=0', { token: tokB }), env })).json();
+  assert.equal(stateB2.records.find((r) => r.id === 'p1').data.stock, 10);
+
+  // ۸) مسدودسازی B توسط ادمین باید دسترسی B را فوراً قطع کند
+  await onRequest({
+    request: makeReq(`admin/tenants/${tenantB.id}`, {
+      method: 'PUT',
+      token: adminToken,
+      body: { status: 'suspended' },
+    }),
+    env,
+  });
+  const suspRes = await onRequest({ request: makeReq('state?since=0', { token: tokB }), env });
+  assert.equal(suspRes.status, 403);
+  assert.equal((await suspRes.json()).error.code, 'account_suspended');
+
+  // ۹) انقضای اشتراک A باید 403 subscription_expired بدهد
+  await onRequest({
+    request: makeReq(`admin/tenants/${tenantA.id}`, {
+      method: 'PUT',
+      token: adminToken,
+      body: { expiresAt: Date.now() - 10000 },
+    }),
+    env,
+  });
+  const expRes = await onRequest({ request: makeReq('state?since=0', { token: tokA }), env });
+  assert.equal(expRes.status, 403);
+  assert.equal((await expRes.json()).error.code, 'subscription_expired');
+
+  // ۱۰) حذف کامل B توسط ادمین
+  const delB = await onRequest({
+    request: makeReq(`admin/tenants/${tenantB.id}`, { method: 'DELETE', token: adminToken }),
+    env,
+  });
+  assert.equal(delB.status, 200);
+});

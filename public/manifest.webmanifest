@@ -1,7 +1,7 @@
 {
-  "name": "حساب‌یار ۲.۰ بتا — حسابداری مغازه",
+  "name": "حساب‌یار — حسابداری و مدیریت فروشگاه",
   "short_name": "حساب‌یار",
-  "start_url": "/",
+  "start_url": "/app.html",
   "scope": "/",
   "display": "standalone",
   "dir": "rtl",
@@ -16,6 +16,6 @@
       "purpose": "any maskable"
     }
   ],
-  "version": "2.0.1-beta",
-  "description": "نرم‌افزار حسابداری مغازه ابزارفروشی — نسخه ۲.۰ بتا"
+  "version": "2.1.0",
+  "description": "پلتفرم حسابداری، مدیریت انبار و ویترین فروشگاه آنلاین"
 }

@@ -1,7 +1,9 @@
 /* Service worker — پوسته برنامه آفلاین کار می‌کند؛ درخواست‌های API و دامنه‌های خارجی کش/رهگیری نمی‌شوند. */
-const CACHE = 'hesabyar-shell-v2-3';
+const CACHE = 'hesabyar-shell-v2-4';
 const SHELL = [
-  '/', '/index.html', '/assets/app.css', '/manifest.webmanifest',
+  '/', '/index.html', '/app.html', '/admin.html', '/manifest.webmanifest',
+  '/assets/app.css', '/assets/landing.css', '/assets/hero.jpg',
+  '/js/landing.js', '/js/admin.js',
   '/js/app.js', '/js/core.js', '/js/data.js', '/js/ui.js',
   '/js/notify.js', '/js/xlsx.js',
   '/js/views-sales.js', '/js/views-finance.js',
@@ -39,8 +41,12 @@ self.addEventListener('fetch', (event) => {
       })
       .catch(() => caches.match(event.request).then((hit) => {
         if (hit) return hit;
-        // بازگشت به index.html فقط برای ناوبری صفحه، نه برای فایل‌های JS/CSS/فونت
-        if (event.request.mode === 'navigate') return caches.match('/index.html');
+        if (event.request.mode === 'navigate') {
+          if (url.pathname.startsWith('/app')) return caches.match('/app.html');
+          if (url.pathname.startsWith('/admin')) return caches.match('/admin.html');
+          if (url.pathname.startsWith('/shop')) return caches.match('/shop.html');
+          return caches.match('/index.html');
+        }
         return new Response('', { status: 503, statusText: 'Offline' });
       })),
   );

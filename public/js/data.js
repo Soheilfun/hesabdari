@@ -12,6 +12,7 @@ import { uid } from './core.js';
 
 const LS = {
   token: 'hesabyar.token',
+  tenant: 'hesabyar.tenant.v2',
   cache: 'hesabyar.cache.v2',
   outbox: 'hesabyar.outbox.v2',
   cursor: 'hesabyar.cursor.v2',
@@ -177,8 +178,10 @@ async function request(path, { method = 'GET', body, timeout = 15000 } = {}) {
 }
 
 export const api = {
-  login: (password) => request('auth/login', { method: 'POST', body: { password } }),
+  login: (username, password) => request('auth/login', { method: 'POST', body: { username, password } }),
   session: () => request('auth/session'),
+  plans: () => request('plans'),
+  requestPanel: (body) => request('request-panel', { method: 'POST', body }),
   pull: (since) => request(`state?since=${since || 0}`),
   sync: (since, ops) => request('sync', { method: 'POST', body: { since: since || 0, ops } }),
   exportAll: () => request('export'),
@@ -198,6 +201,7 @@ class Store extends EventTarget {
   constructor() {
     super();
     this.state = emptyState();
+    this.tenant = readJson(LS.tenant, null);
     this.outbox = readJson(LS.outbox, []);
     this.cursor = Number(localStorage.getItem(LS.cursor) || 0);
     this.status = { online: typeof navigator === 'undefined' ? true : navigator.onLine, syncing: false, lastSync: 0, error: '', pending: this.outbox.length };
@@ -267,12 +271,19 @@ class Store extends EventTarget {
     ]);
   }
 
+  setTenant(tenant) {
+    this.tenant = tenant || null;
+    if (this.tenant) writeJson(LS.tenant, this.tenant);
+    else { try { localStorage.removeItem(LS.tenant); } catch { /* بی‌اهمیت */ } }
+  }
+
   clearLocal() {
-    [LS.cache, LS.outbox, LS.cursor].forEach((k) => {
+    [LS.cache, LS.outbox, LS.cursor, LS.tenant].forEach((k) => {
       try { localStorage.removeItem(k); } catch { /* بی‌اهمیت */ }
     });
     void idbClear();
     this.state = emptyState();
+    this.tenant = null;
     this.outbox = [];
     this.cursor = 0;
     this.setStatus({ lastSync: 0, error: '' });
@@ -538,8 +549,8 @@ class Store extends EventTarget {
         online: !offline,
         error: offline ? '' : err.message || 'خطای همگام‌سازی',
       });
-      if (err instanceof ApiError && err.status === 401) {
-        this.dispatchEvent(new CustomEvent('unauthorized'));
+      if (err instanceof ApiError && (err.status === 401 || err.code === 'subscription_expired' || err.code === 'account_suspended')) {
+        this.dispatchEvent(new CustomEvent('unauthorized', { detail: err.message }));
       }
     } finally {
       if (this._resyncRequested) {

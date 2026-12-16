@@ -1,46 +1,92 @@
 -- =============================================================
---  حساب‌یار | ساختار دیتابیس Cloudflare D1
+--  حساب‌یار | ساختار دیتابیس Cloudflare D1 (نسخه چندکاربره SaaS)
 --  اجرا:  npx wrangler d1 execute hesabyar2 --file=./schema.sql --remote
 -- =============================================================
 
--- جدول اصلی: هر رکورد دامنه (کالا، فاکتور، تراکنش، چک …) یک سطر است.
--- این مدل «document store» باعث می‌شود افزودن فیلد یا ماژول جدید
--- بدون migration و بدون تغییر قرارداد API انجام شود، در حالی که
--- همگام‌سازی دوطرفه (LWW) با یک ایندکس زمانی سرور (synced_at) مستقل از
--- اختلاف ساعت دستگاه‌ها کار می‌کند.
+-- جدول رکوردهای دامنه (ایزوله‌شده به تفکیک هر مستأجر با tenant_id)
 CREATE TABLE IF NOT EXISTS records (
-  id          TEXT    PRIMARY KEY,          -- شناسه سراسری (در کلاینت ساخته می‌شود)
-  type        TEXT    NOT NULL,             -- product | contact | account | invoice | txn | cheque | budget | doc | order | settings
-  data        TEXT    NOT NULL,             -- محتوای JSON رکورد
-  updated_at  INTEGER NOT NULL,             -- epoch ms — مبنای حل تعارض LWW
-  synced_at   INTEGER NOT NULL DEFAULT 0,   -- epoch ms سرور — مبنای کرسر همگام‌سازی
-  deleted     INTEGER NOT NULL DEFAULT 0,   -- حذف نرم (tombstone) تا حذف هم سینک شود
-  rev         INTEGER NOT NULL DEFAULT 1    -- شمارنده ویرایش
+  id          TEXT    PRIMARY KEY,
+  tenant_id   TEXT    NOT NULL DEFAULT 'default',
+  type        TEXT    NOT NULL,
+  data        TEXT    NOT NULL,
+  updated_at  INTEGER NOT NULL,
+  synced_at   INTEGER NOT NULL DEFAULT 0,
+  deleted     INTEGER NOT NULL DEFAULT 0,
+  rev         INTEGER NOT NULL DEFAULT 1
 );
 
-CREATE INDEX IF NOT EXISTS idx_records_updated ON records (updated_at);
-CREATE INDEX IF NOT EXISTS idx_records_synced  ON records (synced_at);
-CREATE INDEX IF NOT EXISTS idx_records_type    ON records (type, updated_at);
+CREATE INDEX IF NOT EXISTS idx_records_updated        ON records (updated_at);
+CREATE INDEX IF NOT EXISTS idx_records_synced         ON records (synced_at);
+CREATE INDEX IF NOT EXISTS idx_records_tenant_synced  ON records (tenant_id, synced_at);
+CREATE INDEX IF NOT EXISTS idx_records_type           ON records (type, updated_at);
 
--- جدول کمکی برای متادیتای سرور (نسخه اسکیما، زمان آخرین پشتیبان …)
+-- جدول کاربران / مغازه‌ها (Multi-Tenant)
+CREATE TABLE IF NOT EXISTS tenants (
+  id              TEXT    PRIMARY KEY,
+  username        TEXT    NOT NULL UNIQUE,
+  password_hash   TEXT    NOT NULL,
+  name            TEXT    NOT NULL,
+  shop_name       TEXT    NOT NULL,
+  email           TEXT    NOT NULL DEFAULT '',
+  phone           TEXT    NOT NULL DEFAULT '',
+  email_verified  INTEGER NOT NULL DEFAULT 0,
+  slug            TEXT    NOT NULL UNIQUE,
+  plan            TEXT    NOT NULL DEFAULT 'trial',     -- trial | starter | pro | vip
+  features        TEXT    NOT NULL DEFAULT '{}',        -- JSON overrides توسط ادمین
+  status          TEXT    NOT NULL DEFAULT 'active',    -- active | suspended
+  expires_at      INTEGER NOT NULL DEFAULT 0,           -- 0 = نامحدود
+  ai_used         INTEGER NOT NULL DEFAULT 0,
+  ai_month        TEXT    NOT NULL DEFAULT '',
+  created_at      INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_tenants_email ON tenants (email);
+CREATE INDEX IF NOT EXISTS idx_tenants_slug  ON tenants (slug);
+
+-- کدهای تأیید ایمیل (OTP) برای ثبت‌نام رایگان ۷ روزه
+CREATE TABLE IF NOT EXISTS email_codes (
+  email       TEXT    PRIMARY KEY,
+  code_hash   TEXT    NOT NULL,
+  expires_at  INTEGER NOT NULL,
+  attempts    INTEGER NOT NULL DEFAULT 0,
+  payload     TEXT    NOT NULL,
+  created_at  INTEGER NOT NULL
+);
+
+-- درخواست‌های دریافت پنل از صفحه اصلی (مدیریت در پنل ادمین)
+CREATE TABLE IF NOT EXISTS panel_requests (
+  id          TEXT    PRIMARY KEY,
+  name        TEXT    NOT NULL,
+  shop_name   TEXT    NOT NULL,
+  phone       TEXT    NOT NULL,
+  email       TEXT    NOT NULL DEFAULT '',
+  plan        TEXT    NOT NULL DEFAULT 'pro',
+  note        TEXT    NOT NULL DEFAULT '',
+  status      TEXT    NOT NULL DEFAULT 'new',           -- new | approved | rejected
+  created_at  INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_requests_status ON panel_requests (status, created_at);
+
+-- متادیتای سرور
 CREATE TABLE IF NOT EXISTS meta (
   key        TEXT PRIMARY KEY,
   value      TEXT NOT NULL,
   updated_at INTEGER NOT NULL
 );
 
--- محدودسازی نرخ درخواست (Rate Limit) برای ورود و ثبت سفارش عمومی
+-- محدودسازی نرخ درخواست (Rate Limit)
 CREATE TABLE IF NOT EXISTS rate_limits (
   key      TEXT    PRIMARY KEY,
   count    INTEGER NOT NULL DEFAULT 0,
   reset_at INTEGER NOT NULL
 );
 
--- دفترچه رویدادها: برای ردیابی تغییرات حساس و عیب‌یابی
+-- دفترچه رویدادها
 CREATE TABLE IF NOT EXISTS audit_log (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
   at         INTEGER NOT NULL,
-  action     TEXT    NOT NULL,   -- upsert | delete | login | login_failed | shop_order | reset
+  action     TEXT    NOT NULL,
   entity     TEXT,
   entity_id  TEXT,
   device     TEXT,
@@ -50,4 +96,4 @@ CREATE TABLE IF NOT EXISTS audit_log (
 CREATE INDEX IF NOT EXISTS idx_audit_at ON audit_log (at);
 
 INSERT OR IGNORE INTO meta (key, value, updated_at)
-VALUES ('schema_version', '2', 0);
+VALUES ('schema_version', '3', 0);

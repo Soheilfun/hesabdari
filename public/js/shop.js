@@ -22,7 +22,8 @@ const normText = (s) => toEn(s)
   .replace(/ي/g, 'ی').replace(/ك/g, 'ک').replace(/\u200c/g, ' ')
   .trim().toLowerCase();
 
-const CART_KEY = 'hesabyar.shop.cart';
+const SHOP_SLUG = new URLSearchParams(location.search).get('s') || '';
+const CART_KEY = SHOP_SLUG ? `hesabyar.shop.cart.${SHOP_SLUG}` : 'hesabyar.shop.cart';
 const WHO_KEY = 'hesabyar.shop.buyer';
 
 const state = {
@@ -98,7 +99,8 @@ function syncCartWithCatalog() {
 
 async function loadCatalog() {
   try {
-    const res = await fetch('/api/shop/catalog', { headers: { accept: 'application/json' }, cache: 'no-store' });
+    const catalogUrl = SHOP_SLUG ? `/api/shop/catalog?s=${encodeURIComponent(SHOP_SLUG)}` : '/api/shop/catalog';
+    const res = await fetch(catalogUrl, { headers: { accept: 'application/json' }, cache: 'no-store' });
     const data = await res.json();
     if (!res.ok) throw new Error(data?.error?.message || 'خطا در دریافت فهرست');
     state.shop = data.shop || state.shop;
@@ -354,6 +356,7 @@ async function submitOrder() {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
+        slug: SHOP_SLUG || undefined,
         name, phone, address, note,
         payMethod: state.payMethod,
         items: lines.map((l) => ({ id: l.id, qty: l.qty })),
