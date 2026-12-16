@@ -44,7 +44,7 @@ let pendingTrialEmail = '';
 
 const MOCKUPS = {
   dashboard: {
-    url: 'hesabyar.ir/app.html#/dashboard',
+    url: 'xevora.ir/app.html#/dashboard',
     html: `
       <div class="mk-kpis">
         <div class="mk-kpi green"><div class="k">فروش امروز</div><div class="v nums">۱۸٬۴۵۰٬۰۰۰ <small class="tiny">تومان</small></div></div>
@@ -61,7 +61,7 @@ const MOCKUPS = {
       </div>`,
   },
   excel: {
-    url: 'hesabyar.ir/app.html#/bulk',
+    url: 'xevora.ir/app.html#/bulk',
     html: `
       <p class="small muted" style="margin:0 0 12px">ستون‌ها را دلخواه انتخاب کنید؛ با <b>Enter</b> یا <b>Space</b> به سلول بعدی بروید یا فایل <code>.xlsx</code> را مستقیم باز کنید:</p>
       <div style="overflow-x:auto">
@@ -76,7 +76,7 @@ const MOCKUPS = {
       </div>`,
   },
   ai: {
-    url: 'hesabyar.ir/app.html#/chat',
+    url: 'xevora.ir/app.html#/chat',
     html: `
       <div class="mk-chat">
         <div class="mk-msg me">۱۰ تا پیچ خودکار ۴۰ فروختم به حسن رضایی نسیه، فاکتور بزن</div>
@@ -90,7 +90,7 @@ const MOCKUPS = {
       </div>`,
   },
   shop: {
-    url: 'hesabyar.ir/shop.html?s=abzar-rezaei',
+    url: 'xevora.ir/shop.html?s=abzar-rezaei',
     html: `
       <div class="mk-shop-row">
         <div><b>دریل چکشی ۸۰۰ وات</b> <span class="mk-pill">موجود</span><div class="tiny muted">کد K-1001 · واحد: عدد</div></div>

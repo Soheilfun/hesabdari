@@ -53,8 +53,11 @@ export async function sendVerificationEmail(env, { to, name, code }) {
   }
 
   if (env.BREVO_API_KEY) {
-    const fromEmail = env.EMAIL_FROM || '';
-    if (!fromEmail) throw new Error('برای Brevo باید متغیر EMAIL_FROM را تنظیم کنید.');
+    const rawFrom = String(env.EMAIL_FROM || '').trim();
+    const angle = rawFrom.match(/^(.*?)\s*<([^>]+)>$/);
+    const senderName = (angle?.[1] || '').trim() || 'حساب‌یار';
+    const senderEmail = (angle?.[2] || rawFrom).trim();
+    if (!senderEmail) throw new Error('برای Brevo باید متغیر EMAIL_FROM را تنظیم کنید.');
     const res = await fetch('https://api.brevo.com/v3/smtp/email', {
       method: 'POST',
       headers: {
@@ -62,7 +65,7 @@ export async function sendVerificationEmail(env, { to, name, code }) {
         'content-type': 'application/json',
       },
       body: JSON.stringify({
-        sender: { name: 'حساب‌یار', email: fromEmail },
+        sender: { name: senderName, email: senderEmail },
         to: [{ email: to, name: name || to }],
         subject,
         htmlContent: html,

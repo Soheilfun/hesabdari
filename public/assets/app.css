@@ -142,11 +142,10 @@ a { color: var(--brand-ink); text-underline-offset: 3px; }
 }
 .rail-brand .mark {
   width: 44px; height: 44px; flex: none; border-radius: 15px; position: relative; overflow: hidden;
-  background: linear-gradient(145deg, var(--brand-2), var(--brand) 55%, var(--brand-ink));
-  color: #fff; display: grid; place-items: center; font-size: 1.15rem; font-weight: 800;
+  background: transparent; display: grid; place-items: center;
   box-shadow: var(--shadow-brand);
 }
-.rail-brand .mark::after { content: ""; position: absolute; inset: 0; background: linear-gradient(200deg, rgba(255,255,255,.4), transparent 45%); }
+.rail-brand .mark img, .topbar-brand .mark img, .gate-card .mark img { width: 100%; height: 100%; display: block; }
 .rail-brand .name { font-weight: 800; letter-spacing: -.02em; }
 .rail-brand .sub { font-size: .78rem; color: var(--text-2); }
 .rail-brand .ver { font-size: .7rem; color: var(--text-3); letter-spacing: .01em; }
@@ -191,9 +190,8 @@ a { color: var(--brand-ink); text-underline-offset: 3px; }
 }
 .topbar-brand { display: flex; align-items: center; flex: none; }
 .topbar-brand .mark {
-  width: 34px; height: 34px; border-radius: 11px; display: grid; place-items: center;
-  background: linear-gradient(145deg, var(--brand-2), var(--brand) 55%, var(--brand-ink));
-  color: #fff; font-weight: 800; font-size: .95rem; box-shadow: var(--shadow-brand);
+  width: 34px; height: 34px; border-radius: 11px; display: grid; place-items: center; overflow: hidden;
+  background: transparent; box-shadow: var(--shadow-brand);
 }
 .topbar .search { position: relative; flex: 1; min-width: 0; }
 .topbar .search input {
@@ -700,11 +698,9 @@ select.xl-input { padding-inline-end: 10px; appearance: auto; -webkit-appearance
 }
 .gate-card .mark {
   width: 62px; height: 62px; margin: 0 auto var(--sp-4); border-radius: 20px; position: relative; overflow: hidden;
-  background: linear-gradient(145deg, var(--brand-2), var(--brand) 55%, var(--brand-ink));
-  color: #fff; display: grid; place-items: center; font-size: 1.5rem; font-weight: 800;
+  background: transparent; display: grid; place-items: center;
   box-shadow: var(--shadow-brand);
 }
-.gate-card .mark::after { content: ""; position: absolute; inset: 0; background: linear-gradient(200deg, rgba(255,255,255,.42), transparent 46%); }
 .gate-card p { color: var(--text-2); font-size: .88rem; }
 .gate-card .field { text-align: start; margin-top: var(--sp-4); }
 .gate-error { color: var(--red); font-size: .84rem; margin-top: var(--sp-2); min-height: 20px; }

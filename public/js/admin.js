@@ -430,7 +430,7 @@ function renderPlansTab() {
             <span class="chip" data-tone="${email.configured ? 'green' : 'orange'}">${email.configured ? 'تنظیم شده' : 'نیاز به تنظیم'}</span>
           </div>
           <div class="secret-row">
-            <div><b class="ltr">EMAIL_FROM</b><div class="tiny muted">آدرس ایمیل فرستندهٔ تأییدشده، مثلاً <span class="ltr">حساب‌یار &lt;noreply@yourdomain.ir&gt;</span></div></div>
+            <div><b class="ltr">EMAIL_FROM</b><div class="tiny muted">آدرس ایمیل فرستندهٔ تأییدشده، مثلاً <span class="ltr">HesabYar &lt;noreply@xevora.ir&gt;</span></div></div>
             <span class="chip">الزامی برای ایمیل</span>
           </div>
           <div class="secret-row">

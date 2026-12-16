@@ -63,11 +63,10 @@ a { color: var(--brand-ink); }
 }
 .shop-mark {
   width: 42px; height: 42px; border-radius: 14px; flex: none;
-  background: linear-gradient(145deg, var(--brand-2), var(--brand) 55%, var(--brand-ink));
-  color: #fff; display: grid; place-items: center; font-size: 1.1rem; font-weight: 800;
+  background: transparent; display: grid; place-items: center;
   box-shadow: var(--shadow-brand); position: relative; overflow: hidden;
 }
-.shop-mark::after { content: ""; position: absolute; inset: 0; background: linear-gradient(200deg, rgba(255,255,255,.42), transparent 46%); }
+.shop-mark img { width: 100%; height: 100%; display: block; }
 .shop-title { font-size: 1.05rem; font-weight: 800; margin: 0; letter-spacing: -.02em; }
 .shop-sub { margin: 0; font-size: .78rem; color: var(--text-2); }
 
