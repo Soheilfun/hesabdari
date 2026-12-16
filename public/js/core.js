@@ -262,8 +262,60 @@ export function cardThemeOf(account) {
   return 'royal';
 }
 export const CONTACT_ROLES = ['مشتری', 'تأمین‌کننده', 'هر دو'];
-export const DOC_TYPES = ['فاکتور رسمی خرید', 'فاکتور رسمی فروش', 'رسید بانکی', 'قرارداد', 'اظهارنامه مالیاتی', 'فیش پرداخت مالیات', 'بیمه', 'اجاره‌نامه', 'سایر'];
-export const INVOICE_KINDS = ['فروش', 'خرید', 'مرجوعی فروش', 'مرجوعی خرید'];
+export const DOC_TYPES = ['فاکتور رسمی خرید', 'فاکتور رسمی فروش', 'رسید بانکی', 'قرارداد', 'اظهارنامه مالیاتی', 'فیش پرداخت مالیات', 'بیمه', 'اجاره‌نامه', 'بستن سال مالی', 'سایر'];
+export const INVOICE_KINDS = ['فروش', 'پیش‌فاکتور', 'خرید', 'مرجوعی فروش', 'مرجوعی خرید'];
+export const PRICE_TIERS = [
+  { v: 'retail', t: 'تک‌فروشی' },
+  { v: 'wholesale', t: 'عمده‌فروشی' },
+  { v: 'partner', t: 'همکار' },
+];
+export const STAFF_ROLES = [
+  { v: 'cashier', t: 'صندوقدار (فروش و فاکتور، بدون قیمت خرید و سود)' },
+  { v: 'storekeeper', t: 'انباردار (کالا، اکسل، انبارگردانی و خرید)' },
+  { v: 'manager', t: 'مدیر داخلی (دسترسی کامل به جز پاک‌سازی)' },
+];
+export const STAFF_ROLE_LABELS = { owner: 'مالک', manager: 'مدیر داخلی', cashier: 'صندوقدار', storekeeper: 'انباردار' };
+
+/** بررسی سطح دسترسی کاربر فعلی (مالک / مدیر / صندوقدار / انباردار) */
+export function canActor(actor, perm) {
+  if (!actor || actor.kind === 'owner' || actor.role === 'owner' || actor.role === 'manager') return true;
+  if (actor.role === 'cashier') {
+    return ['sell', 'viewProducts', 'contacts', 'orders', 'installments', 'proforma'].includes(perm);
+  }
+  if (actor.role === 'storekeeper') {
+    return ['viewProducts', 'manageStock', 'purchase', 'orders', 'bulk'].includes(perm);
+  }
+  return false;
+}
+
+/** قیمت فروش کالا بر اساس سطح قیمت (تک‌فروشی / عمده / همکار) */
+export function productPriceForTier(product, tier = 'retail') {
+  if (!product) return 0;
+  if (tier === 'wholesale' && num(product.sellWholesale) > 0) return num(product.sellWholesale);
+  if (tier === 'partner' && num(product.sellPartner) > 0) return num(product.sellPartner);
+  return num(product.sell);
+}
+
+/**
+ * توزیع کرایه حمل و هزینه جانبی فاکتور خرید روی قیمت تمام‌شده هر کالا (به نسبت ارزش هر ردیف).
+ * خروجی: آرایه ردیف‌ها همراه با `landedUnitCost` (بهای تمام‌شده واقعی هر واحد).
+ */
+export function distributeShippingCost(items, shippingCost = 0) {
+  const ship = Math.max(0, num(shippingCost));
+  const lines = (items || []).map((it) => {
+    const qty = Math.max(0, num(it.qty));
+    const lineNet = Math.max(0, qty * num(it.price) - num(it.discount));
+    return { ...it, _qty: qty, _lineNet: lineNet };
+  });
+  const baseTotal = sum(lines, (l) => l._lineNet);
+  return lines.map((l) => {
+    const share = ship > 0 && baseTotal > 0 ? (l._lineNet / baseTotal) * ship : 0;
+    const unitBase = l._qty > 0 ? l._lineNet / l._qty : num(l.price);
+    const landedUnitCost = l._qty > 0 ? Math.round(unitBase + share / l._qty) : Math.round(unitBase);
+    const { _qty, _lineNet, ...clean } = l;
+    return { ...clean, shippingShare: Math.round(share), landedUnitCost };
+  });
+}
 export const CHEQUE_KINDS = ['دریافتی (از مشتری)', 'پرداختی (به تأمین‌کننده)'];
 export const CHEQUE_STATUS = ['در جریان', 'پاس شده', 'برگشتی', 'باطل شده'];
 
@@ -306,6 +358,11 @@ export const invoiceProfit = (inv, products) =>
   Math.max(0, invoiceSubtotal(inv) - num(inv.discount)) - invoiceCost(inv, products);
 
 export function invoiceStatus(inv, txns) {
+  if (inv.kind === 'پیش‌فاکتور') {
+    return inv.convertedInvoiceId
+      ? { key: 'converted', label: 'تبدیل به فاکتور', tone: 'green' }
+      : { key: 'proforma', label: 'پیش‌فاکتور', tone: 'blue' };
+  }
   const balance = invoiceBalance(inv, txns);
   const paid = invoicePaid(inv, txns);
   if (balance <= 0) return { key: 'paid', label: 'تسویه شده', tone: 'green' };
@@ -524,4 +581,143 @@ export function contactBalance(state, id) {
     (t) => (t.type === 'درآمد' ? -num(t.amount) : num(t.amount)),
   );
   return fromInvoices + advances;
+}
+
+/* ============ کاردکس کالا، اقساط و اشتراک‌گذاری واتساپ (نسخه ۲.۲) ============ */
+
+/**
+ * کاردکس (تاریخچه کامل ورود و خروج) یک کالا از فاکتورها و سندهای انبارگردانی.
+ */
+export function productKardex(state, productId) {
+  const product = byId(state.products || [], productId);
+  if (!product) return { product: null, moves: [], totalIn: 0, totalOut: 0, totalSales: 0, totalProfit: 0 };
+
+  const moves = [];
+  const pNorm = normText(product.name);
+  const signMap = { 'خرید': 1, 'مرجوعی فروش': 1, 'فروش': -1, 'مرجوعی خرید': -1 };
+
+  for (const inv of state.invoices || []) {
+    const sign = signMap[inv.kind];
+    if (!sign) continue;
+    for (const it of inv.items || []) {
+      const hit = it.productId === productId || (!it.productId && normText(it.desc) === pNorm);
+      if (!hit) continue;
+      const qty = num(it.qty);
+      if (!qty) continue;
+      const party = byId(state.contacts || [], inv.contactId)?.name || 'متفرقه';
+      const rev = Math.max(0, qty * num(it.price) - num(it.discount));
+      const cost = (num(it.cost) || num(product.buy)) * qty;
+      moves.push({
+        date: inv.date || todayIso(),
+        ts: num(inv.updatedAt) || 0,
+        kind: inv.kind,
+        ref: `#${inv.no || ''}`,
+        party,
+        delta: sign * qty,
+        price: num(it.price),
+        revenue: inv.kind === 'فروش' ? rev : (inv.kind === 'مرجوعی فروش' ? -rev : 0),
+        profit: inv.kind === 'فروش' ? (rev - cost) : (inv.kind === 'مرجوعی فروش' ? -(rev - cost) : 0),
+        note: inv.note || '',
+      });
+    }
+  }
+
+  for (const adj of state.adjusts || []) {
+    if (adj.productId !== productId) continue;
+    const delta = num(adj.delta);
+    if (!delta) continue;
+    moves.push({
+      date: adj.date || todayIso(),
+      ts: num(adj.updatedAt) || 0,
+      kind: adj.reason || 'انبارگردانی',
+      ref: 'تعدیل',
+      party: 'انبار',
+      delta,
+      price: num(adj.unitCost) || num(product.buy),
+      revenue: 0,
+      profit: 0,
+      note: adj.note || '',
+    });
+  }
+
+  moves.sort((a, b) => (a.date || '').localeCompare(b.date || '') || a.ts - b.ts);
+  let totalIn = 0;
+  let totalOut = 0;
+  let totalSales = 0;
+  let totalProfit = 0;
+  let running = 0;
+  const enriched = moves.map((m) => {
+    if (m.delta > 0) totalIn += m.delta;
+    else totalOut += -m.delta;
+    totalSales += m.revenue;
+    totalProfit += m.profit;
+    running += m.delta;
+    return { ...m, running };
+  });
+
+  // هم‌تراز کردن ماندهٔ تجمعی انتهای لیست با موجودی فعلی انبار (اگر موجودی اولیه وجود داشته باشد)
+  const offset = num(product.stock) - running;
+  const finalMoves = enriched.map((m) => ({ ...m, balance: m.running + offset })).reverse();
+
+  return { product, moves: finalMoves, openingStock: offset, totalIn, totalOut, totalSales, totalProfit };
+}
+
+/** وضعیت یک قسط نسبت به امروز */
+export function installmentStatusOf(inst, today = todayIso()) {
+  if (inst.status === 'پرداخت شده') return { key: 'paid', label: 'پرداخت شده', tone: 'green' };
+  if (inst.due && inst.due < today) return { key: 'overdue', label: 'معوق', tone: 'red' };
+  if (inst.due && inst.due <= isoPlusDays(7)) return { key: 'soon', label: 'نزدیک سررسید', tone: 'orange' };
+  return { key: 'pending', label: 'در انتظار', tone: 'blue' };
+}
+
+/** تبدیل شماره تلفن ایرانی به لینک مستقیم واتساپ */
+export function formatWhatsappUrl(phone, text) {
+  let digits = enDigits(phone || '').replace(/\D/g, '');
+  if (digits.startsWith('09') && digits.length === 11) digits = `98${digits.slice(1)}`;
+  else if (digits.startsWith('00')) digits = digits.slice(2);
+  const encoded = encodeURIComponent(text || '');
+  return digits.length >= 10
+    ? `https://wa.me/${digits}?text=${encoded}`
+    : `https://wa.me/?text=${encoded}`;
+}
+
+/** ساخت متن مرتب فاکتور/پیش‌فاکتور برای ارسال در واتساپ، تلگرام یا پیامک */
+export function invoiceShareText(state, inv) {
+  const s = state.settings || {};
+  const party = byId(state.contacts || [], inv.contactId)?.name || 'مشتری گرامی';
+  const title = inv.kind === 'پیش‌فاکتور' ? 'پیش‌فاکتور' : `فاکتور ${inv.kind}`;
+  const lines = (inv.items || []).map((it, idx) =>
+    `${faNum(idx + 1)}. ${it.desc} × ${faNum(num(it.qty))} = ${money(Math.max(0, num(it.qty) * num(it.price) - num(it.discount)))} ت`,
+  );
+  const total = invoiceTotal(inv);
+  const bal = inv.kind === 'پیش‌فاکتور' ? 0 : invoiceBalance(inv, state.txns || []);
+  const parts = [
+    `🧾 ${title} شماره ${faNum(inv.no || '')}`,
+    s.shop ? `🏪 ${s.shop}` : '',
+    `📅 تاریخ: ${isoToJalali(inv.date)}`,
+    `👤 طرف حساب: ${party}`,
+    '──────────────',
+    ...lines,
+    '──────────────',
+    inv.discount ? `تخفیف: ${toman(inv.discount)}` : '',
+    inv.taxRate ? `مالیات (${faNum(inv.taxRate)}٪): ${toman(invoiceTax(inv))}` : '',
+    `💰 جمع کل: ${toman(total)}`,
+    bal > 0 ? `⏳ مانده قابل پرداخت: ${toman(bal)}` : (inv.kind !== 'پیش‌فاکتور' ? '✅ تسویه شده' : ''),
+    s.phone ? `📞 تماس: ${s.phone}` : '',
+  ].filter(Boolean);
+  return parts.join('\n');
+}
+
+/** متن محترمانه یادآوری بدهی یا قسط برای ارسال در واتساپ/پیامک */
+export function debtReminderText(state, contact, amount, extra = '') {
+  const s = state.settings || {};
+  const card = (state.accounts || []).find((a) => a.cardNo);
+  return [
+    `سلام ${contact?.name || 'مشتری گرامی'} وقت بخیر 🌿`,
+    `یادآوری حساب ${s.shop ? `از طرف «${s.shop}»` : ''}:`,
+    extra || `مانده حساب قابل پرداخت شما مبلغ ${toman(amount)} می‌باشد.`,
+    card?.cardNo ? `💳 شماره کارت (${card.bank || card.name}): ${card.cardNo}` : '',
+    s.phone ? `📞 تماس: ${s.phone}` : '',
+    'با تشکر از همراهی شما 🙏',
+  ].filter(Boolean).join('\n');
 }

@@ -66,6 +66,10 @@ const PATHS = {
   plus: '<path d="M12 5v14M5 12h14"/>',
   filter: '<path d="M3.6 5.4h16.8l-6.4 7.6v6.2l-4-2v-4.2Z"/>',
   menu: '<path d="M4 6.5h16M4 12h16M4 17.5h16"/>',
+  barcode: '<path d="M4 6v12M7.5 6v12M11 6v12M14.5 6v12M17.5 6v12M20 6v12"/>',
+  share: '<circle cx="18" cy="5.5" r="2.5"/><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="18.5" r="2.5"/><path d="M8.3 10.8 15.7 6.7M8.3 13.2l7.4 4.1"/>',
+  history: '<path d="M3.5 12a8.5 8.5 0 1 0 2.3-5.8L3.5 8.5"/><path d="M3.5 4v4.5H8"/><path d="M12 7.5V12l3 2"/>',
+  calendar: '<rect x="3.5" y="5" width="17" height="15.5" rx="2.5"/><path d="M3.5 10h17M8 3.2v3.6M16 3.2v3.6"/>',
 };
 
 export const icon = (name, size = 18) =>

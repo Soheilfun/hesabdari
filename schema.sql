@@ -95,5 +95,36 @@ CREATE TABLE IF NOT EXISTS audit_log (
 
 CREATE INDEX IF NOT EXISTS idx_audit_at ON audit_log (at);
 
+-- همکاران و کاربران زیرمجموعه هر فروشگاه (صندوقدار / انباردار / مدیر)
+CREATE TABLE IF NOT EXISTS staff (
+  id             TEXT    PRIMARY KEY,
+  tenant_id      TEXT    NOT NULL,
+  username       TEXT    NOT NULL UNIQUE,
+  password_hash  TEXT    NOT NULL,
+  name           TEXT    NOT NULL,
+  role           TEXT    NOT NULL DEFAULT 'cashier',      -- manager | cashier | storekeeper
+  active         INTEGER NOT NULL DEFAULT 1,
+  created_at     INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_staff_tenant ON staff (tenant_id);
+
+-- تراکنش‌های پرداخت آنلاین اشتراک (زرین‌پال / زیبال)
+CREATE TABLE IF NOT EXISTS payments (
+  id          TEXT    PRIMARY KEY,
+  tenant_id   TEXT    NOT NULL,
+  plan        TEXT    NOT NULL,
+  period      TEXT    NOT NULL DEFAULT 'monthly',         -- monthly | yearly
+  amount      INTEGER NOT NULL,                           -- مبلغ به تومان
+  authority   TEXT    NOT NULL DEFAULT '',
+  status      TEXT    NOT NULL DEFAULT 'pending',         -- pending | paid | failed
+  ref_id      TEXT    NOT NULL DEFAULT '',
+  card_pan    TEXT    NOT NULL DEFAULT '',
+  created_at  INTEGER NOT NULL,
+  paid_at     INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_payments_tenant ON payments (tenant_id, created_at);
+
 INSERT OR IGNORE INTO meta (key, value, updated_at)
-VALUES ('schema_version', '3', 0);
+VALUES ('schema_version', '4', 0);

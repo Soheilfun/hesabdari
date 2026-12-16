@@ -4,9 +4,9 @@
 
 import { api, auth, store } from './data.js';
 import { $, banner, card, closeDrawer, confirmDialog, icon, openDrawer, select, text, textarea, toast } from './ui.js';
-import { debounce, esc, faNum } from './core.js';
+import { STAFF_ROLE_LABELS, canActor, debounce, esc, faNum, todayIso } from './core.js';
 import { bulk, dashboard, invoices, products } from './views-sales.js';
-import { accounts, budgets, cheques, contacts, docs, money_, reports, settings } from './views-finance.js';
+import { accounts, budgets, cheques, contacts, docs, installments, money_, reports, settings } from './views-finance.js';
 import { chat } from './views-chat.js';
 import { orders } from './views-shop.js';
 import { runChequeReminder } from './notify.js';
@@ -15,7 +15,7 @@ import { runChequeReminder } from './notify.js';
 
 const VIEWS = {
   dashboard, chat, invoices, products, bulk,
-  money: money_, accounts, contacts, orders, cheques, budgets, docs, reports, settings,
+  money: money_, accounts, contacts, orders, cheques, installments, budgets, docs, reports, settings,
 };
 
 const NAV = [
@@ -42,6 +42,7 @@ const NAV = [
       { key: 'money', label: 'درآمد و هزینه', icon: 'swap' },
       { key: 'accounts', label: 'کارت‌ها و حساب‌ها', icon: 'wallet' },
       { key: 'cheques', label: 'چک‌ها', icon: 'cheque', badge: (state) => state.cheques.filter((c) => c.status === 'در جریان').length },
+      { key: 'installments', label: 'اقساط و نسیه', icon: 'calendar', badge: (state) => (state.installments || []).filter((q) => q.status !== 'پرداخت شده' && q.due && q.due <= todayIso()).length },
       { key: 'budgets', label: 'بودجه', icon: 'budget' },
       { key: 'docs', label: 'اسناد و مالیات', icon: 'doc' },
     ],
@@ -58,6 +59,7 @@ const MOBILE_PRIMARY_TABS = ['dashboard', 'invoices', 'products', 'chat'];
 
 const ROUTE_FEATURE = {
   cheques: 'financePro',
+  installments: 'financePro',
   budgets: 'financePro',
   docs: 'financePro',
   reports: 'financePro',
@@ -65,6 +67,19 @@ const ROUTE_FEATURE = {
   orders: 'shop',
   chat: 'aiChat',
 };
+
+/** کنترل دسترسی صفحات بر اساس نقش همکار (صندوقدار / انباردار / مدیر) */
+const ROUTE_ROLE_BLOCK = {
+  cashier: new Set(['reports', 'money', 'accounts', 'cheques', 'budgets', 'docs', 'settings', 'bulk', 'chat']),
+  storekeeper: new Set(['reports', 'money', 'accounts', 'cheques', 'installments', 'budgets', 'docs', 'settings', 'chat']),
+};
+
+function canVisitRoute(routeKey) {
+  const actor = store.actor;
+  if (!actor || actor.kind !== 'staff' || actor.role === 'manager') return true;
+  const blocked = ROUTE_ROLE_BLOCK[actor.role];
+  return !blocked || !blocked.has(routeKey);
+}
 
 const FEATURE_META = {
   financePro: {
@@ -104,10 +119,26 @@ function openUpgradeDrawer(defaultPlan = 'pro') {
   const t = store.tenant || {};
   const s = store.state.settings || {};
   openDrawer({
-    title: 'درخواست ارتقای پلن یا تمدید اشتراک',
-    submitLabel: 'ارسال درخواست',
+    title: 'ارتقای پلن یا تمدید اشتراک',
+    submitLabel: 'ارسال درخواست به پشتیبانی',
     body: `
-      <p class="small muted" style="margin-bottom:12px">درخواست شما مستقیم به پنل مدیریت ارسال می‌شود و پس از هماهنگی، امکانات جدید روی همین حساب فعال می‌گردد.</p>
+      <div id="online-pay-box" class="panel" style="margin-bottom:var(--sp-4);display:none">
+        <div style="font-weight:800;margin-bottom:8px">پرداخت آنلاین و فعال‌سازی آنی (<span id="gw-label">درگاه بانکی</span>)</div>
+        <div class="form-grid">
+          ${select('payPlan', 'انتخاب پلن', [
+            { v: 'starter', t: 'پایه (۱۹۹ هزار/ماه — ۱٬۹۹۰ هزار/سال)' },
+            { v: 'pro', t: 'حرفه‌ای (۳۴۹ هزار/ماه — ۳٬۴۹۰ هزار/سال)' },
+            { v: 'vip', t: 'هوشمند VIP (۵۴۹ هزار/ماه — ۵٬۴۹۰ هزار/سال)' },
+          ], defaultPlan)}
+          ${select('payPeriod', 'دوره اشتراک', [
+            { v: 'monthly', t: 'یک‌ماهه (۳۰ روز)' },
+            { v: 'yearly', t: 'یک‌ساله (۳۶۵ روز — ۲ ماه هدیه)' },
+          ], 'monthly')}
+        </div>
+        <button type="button" class="btn btn-primary btn-block" id="start-online-pay" style="margin-top:10px">پرداخت آنلاین و فعال‌سازی فوری</button>
+      </div>
+
+      <p class="small muted" style="margin-bottom:12px">یا درخواست خود را برای پشتیبانی ثبت کنید تا پلن یا امکانات دلخواهتان فعال شود:</p>
       <div class="form-grid">
         ${text('name', 'نام و نام خانوادگی', t.name || s.owner || '')}
         ${text('shopName', 'نام مغازه', t.shopName || s.shop || '')}
@@ -121,6 +152,34 @@ function openUpgradeDrawer(defaultPlan = 'pro') {
         ${textarea('note', 'توضیحات یا ماژول‌های دلخواه (اختیاری)', t.username ? `نام کاربری فعلی: ${t.username}` : '')}
       </div>
       <div class="gate-error" id="upg-err" style="margin-top:8px"></div>`,
+    onMount(form) {
+      api.paymentStatus().then((gw) => {
+        if (!gw?.configured || t.id === 'default') return;
+        const box = $('#online-pay-box', form);
+        if (box) box.style.display = '';
+        const lbl = $('#gw-label', form);
+        if (lbl) lbl.textContent = gw.label + (gw.sandbox ? ' — حالت تست' : '');
+      }).catch(() => {});
+
+      $('#start-online-pay', form)?.addEventListener('click', async () => {
+        const payBtn = $('#start-online-pay', form);
+        const errEl = $('#upg-err', form);
+        if (errEl) errEl.textContent = '';
+        payBtn.disabled = true;
+        payBtn.textContent = 'در حال اتصال به درگاه بانکی…';
+        try {
+          const res = await api.paymentStart({
+            plan: $('[name=payPlan]', form)?.value || defaultPlan,
+            period: $('[name=payPeriod]', form)?.value || 'monthly',
+          });
+          if (res.payUrl) location.href = res.payUrl;
+        } catch (err) {
+          if (errEl) errEl.textContent = err.message || 'اتصال به درگاه ممکن نشد.';
+          payBtn.disabled = false;
+          payBtn.textContent = 'پرداخت آنلاین و فعال‌سازی فوری';
+        }
+      });
+    },
     onSubmit(vals, { form, close }) {
       const errEl = $('#upg-err', form);
       if (errEl) errEl.textContent = '';
@@ -210,7 +269,7 @@ function renderNav() {
   $('#nav').innerHTML = NAV.map((group) => `
     <div class="nav-group">
       <div class="label">${esc(group.label)}</div>
-      ${group.items.map((item) => {
+      ${group.items.filter((i) => canVisitRoute(i.key)).map((item) => {
         const count = item.badge?.(state) || 0;
         const locked = !hasFeature(ROUTE_FEATURE[item.key]);
         return `<button type="button" class="nav-item" data-route="${item.key}"${item.key === ui.route ? ' aria-current="page"' : ''} title="${esc(item.label)}">
@@ -236,7 +295,9 @@ function renderNav() {
   </button>`;
 
   $('#brand-name').textContent = state.settings.shop || store.tenant?.shopName || 'حساب‌یار';
-  $('#brand-sub').textContent = state.settings.owner || store.tenant?.name || 'حسابداری مغازه';
+  $('#brand-sub').textContent = store.actor?.kind === 'staff'
+    ? `${STAFF_ROLE_LABELS[store.actor.role] || store.actor.role}: ${store.actor.name}`
+    : (state.settings.owner || store.tenant?.name || 'حسابداری مغازه');
   const verEl = $('#brand-ver');
   if (verEl) {
     if (store.tenant?.planName) {
@@ -245,7 +306,7 @@ function renderNav() {
         : '';
       verEl.textContent = `${store.tenant.planName}${daysTxt}`;
     } else {
-      verEl.textContent = 'نسخه ۲.۱';
+      verEl.textContent = 'نسخه ۲.۲';
     }
   }
 }
@@ -292,7 +353,17 @@ function render() {
   const page = $('#page');
   const subtitle = typeof view.subtitle === 'function' ? view.subtitle(ctx) : '';
   const reqFeature = ROUTE_FEATURE[ui.route];
-  const locked = !hasFeature(reqFeature);
+  const roleDenied = !canVisitRoute(ui.route);
+  const locked = !roleDenied && !hasFeature(reqFeature);
+
+  const roleDeniedHtml = card({
+    body: `<div class="empty" style="padding:36px 16px">
+      <div class="ico" aria-hidden="true">${icon('alert', 30)}</div>
+      <div class="t">دسترسی این بخش برای نقش «${esc(STAFF_ROLE_LABELS[store.actor?.role] || 'همکار')}» محدود شده است</div>
+      <div class="small" style="margin:8px 0 16px">برای دسترسی به گزارش‌های مالی، کارت‌های بانکی یا تنظیمات با مدیر فروشگاه هماهنگ کنید.</div>
+      <button type="button" class="btn btn-primary" data-go="dashboard">بازگشت به داشبورد</button>
+    </div>`,
+  });
 
   page.innerHTML = `
     <div class="page-inner">
@@ -302,12 +373,12 @@ function render() {
           <h1>${esc(view.title)}</h1>
           ${subtitle ? `<div class="title-sub">${esc(subtitle)}</div>` : ''}
         </div>
-        <div class="actions">${!locked && view.actions ? view.actions(ctx) : ''}</div>
+        <div class="actions">${!locked && !roleDenied && view.actions ? view.actions(ctx) : ''}</div>
       </div>
-      <div id="view-root">${locked ? lockedViewHtml(reqFeature) : view.render(ctx)}</div>
+      <div id="view-root">${roleDenied ? roleDeniedHtml : (locked ? lockedViewHtml(reqFeature) : view.render(ctx))}</div>
     </div>`;
 
-  if (!locked) view.mount?.($('.page-inner', page), ctx);
+  if (!locked && !roleDenied) view.mount?.($('.page-inner', page), ctx);
 
   renderNav();
   document.title = `${view.title} — ${store.state.settings.shop || 'حساب‌یار'}`;
@@ -459,6 +530,7 @@ function bindGate() {
       }
       auth.token = res.token;
       store.setTenant(res.tenant || null);
+      store.setActor(res.actor || null);
       $('#gate-pass').value = '';
       $('#gate-error').textContent = '';
       await store.bootstrap();
@@ -487,6 +559,7 @@ async function boot() {
   try {
     const sess = await api.session();
     if (sess.tenant) store.setTenant(sess.tenant);
+    if (sess.actor) store.setActor(sess.actor);
     await showApp();
   } catch (err) {
     if (err.status === 401 || err.code === 'subscription_expired' || err.code === 'account_suspended') {

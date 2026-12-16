@@ -385,9 +385,49 @@ function renderRequestsTab() {
   });
 }
 
+function renderPaymentsTab() {
+  const list = state.data?.payments || [];
+  const gw = state.data?.paymentStatus || { configured: false, label: '' };
+  const stMap = {
+    paid: { label: 'موفق', tone: 'green' },
+    pending: { label: 'در انتظار', tone: 'orange' },
+    failed: { label: 'ناموفق / لغو', tone: 'red' },
+  };
+  const rows = list.map((p) => {
+    const st = stMap[p.status] || stMap.pending;
+    return {
+      date: `<span class="nums">${faNum(isoToJalali(tsToLocalIso(p.paidAt || p.createdAt)))}</span>`,
+      shop: `<b>${esc(p.shopName)}</b>${p.username ? `<div class="tiny muted ltr">@${esc(p.username)}</div>` : ''}`,
+      plan: `${chip(p.planName, planTone(p.plan))} <span class="tiny muted">${p.period === 'yearly' ? 'سالانه' : 'ماهانه'}</span>`,
+      amount: `<b class="nums">${money(p.amount)} ت</b>`,
+      ref: p.refId ? `<span class="ltr">${esc(p.refId)}</span>${p.cardPan ? `<div class="tiny muted ltr">${esc(p.cardPan)}</div>` : ''}` : '—',
+      status: chip(st.label, st.tone),
+    };
+  });
+
+  return `
+    ${gw.configured
+      ? banner(`درگاه پرداخت آنلاین فعال است: <b>${esc(gw.label)}</b>${gw.sandbox ? ' (حالت آزمایشی Sandbox)' : ''}`, 'green')
+      : banner('درگاه پرداخت آنلاین هنوز متصل نشده است. در کلودفلر متغیر <span class="ltr">ZARINPAL_MERCHANT_ID</span> یا <span class="ltr">ZIBAL_MERCHANT_ID</span> را تنظیم کنید.', 'orange')}
+    <div style="height:12px"></div>
+    ${card({
+      title: 'تراکنش‌های پرداخت آنلاین اشتراک',
+      body: table([
+        { key: 'date', label: 'تاریخ' },
+        { key: 'shop', label: 'فروشگاه' },
+        { key: 'plan', label: 'پلن و دوره' },
+        { key: 'amount', label: 'مبلغ', num: true },
+        { key: 'ref', label: 'کد پیگیری' },
+        { key: 'status', label: 'وضعیت' },
+      ], rows, { emptyState: empty('هنوز پرداخت آنلاینی ثبت نشده است', 'پس از اتصال زرین‌پال یا زیبال، پرداخت کاربران اینجا ثبت و اشتراکشان خودکار فعال می‌شود.', icon('wallet', 28)) }),
+      tight: true,
+    })}`;
+}
+
 function renderPlansTab() {
   const plans = state.data?.plans || [];
   const email = state.data?.emailStatus || { configured: false, provider: null, from: '' };
+  const gw = state.data?.paymentStatus || { configured: false, label: '', sandbox: false };
 
   const rows = plans.map((p) => ({
     name: `<b>${esc(p.name)}</b> <span class="tiny muted">(${esc(p.badge || '')})</span>`,
@@ -437,6 +477,14 @@ function renderPlansTab() {
             <div><b class="ltr">ALLOW_DEV_OTP</b><div class="tiny muted">اگر موقتاً <span class="ltr">true</span> بگذارید، قبل از وصل کردن سرویس ایمیل، کد ۶ رقمی برای تست روی صفحه نمایش داده می‌شود</div></div>
             <span class="chip">فقط تست</span>
           </div>
+          <div class="secret-row">
+            <div><b class="ltr">ZARINPAL_MERCHANT_ID</b> یا <b class="ltr">ZIBAL_MERCHANT_ID</b><div class="tiny muted">مرچنت‌کد درگاه پرداخت زرین‌پال یا زیبال برای خرید و تمدید خودکار اشتراک</div></div>
+            <span class="chip" data-tone="${gw.configured ? 'green' : 'orange'}">${gw.configured ? `متصل (${esc(gw.label)})` : 'تنظیم نشده'}</span>
+          </div>
+          <div class="secret-row">
+            <div><b class="ltr">PAYMENT_SANDBOX</b><div class="tiny muted">مقدار <span class="ltr">true</span> برای تست درگاه زرین‌پال/زیبال بدون پول واقعی</div></div>
+            <span class="chip">فقط تست</span>
+          </div>
         </div>
       `,
     })}
@@ -470,16 +518,19 @@ function render() {
       ${stat({ label: 'آزمایشی ۷ روزه', value: faNum(s.trialTenants), unit: 'آزمایشی', tone: 'blue', icon: icon('clock', 16) })}
       ${stat({ label: 'منقضی شده', value: faNum(s.expiredTenants), unit: 'پنل', tone: s.expiredTenants ? 'orange' : '', icon: icon('alert', 16) })}
       ${stat({ label: 'درخواست جدید', value: faNum(s.newRequests), unit: 'درخواست', tone: s.newRequests ? 'red' : 'blue', icon: icon('doc', 16) })}
+      ${stat({ label: 'درآمد آنلاین', value: money(s.paidRevenue || 0), unit: 'تومان', tone: 'green', icon: icon('wallet', 16) })}
     </div>
 
     ${tabs([
       { key: 'tenants', label: `کاربران و پنل‌ها (${faNum(s.totalTenants)})` },
       { key: 'requests', label: `درخواست‌های پنل${s.newRequests ? ` (${faNum(s.newRequests)} جدید)` : ''}` },
-      { key: 'plans', label: 'تعرفه‌ها و تنظیمات ایمیل' },
+      { key: 'payments', label: `پرداخت‌های آنلاین (${faNum((state.data?.payments || []).length)})` },
+      { key: 'plans', label: 'تعرفه‌ها، ایمیل و درگاه' },
     ], state.tab, 'data-adm-tab')}
 
     ${state.tab === 'tenants' ? renderTenantsTab()
       : state.tab === 'requests' ? renderRequestsTab()
+      : state.tab === 'payments' ? renderPaymentsTab()
       : renderPlansTab()}
   `;
 

@@ -22,6 +22,7 @@ export const PLANS = {
       shop: true,           // ویترین فروشگاه آنلاین + سفارش‌های سایت
       aiChat: true,         // دستیار هوشمند AI
       aiMonthlyLimit: 15,   // سقف پیام دستیار در دوره آزمایشی
+      maxStaff: 2,          // تعداد کاربر زیرمجموعه (صندوقدار/انباردار/مدیر)
     },
     highlights: [
       '۷ روز دسترسی کامل رایگان',
@@ -47,6 +48,7 @@ export const PLANS = {
       shop: false,
       aiChat: false,
       aiMonthlyLimit: 0,
+      maxStaff: 1,
     },
     highlights: [
       'کالا، فاکتور و طرف حساب نامحدود',
@@ -73,6 +75,7 @@ export const PLANS = {
       shop: true,
       aiChat: false,
       aiMonthlyLimit: 0,
+      maxStaff: 3,
     },
     highlights: [
       'تمام امکانات پلن پایه',
@@ -98,6 +101,7 @@ export const PLANS = {
       shop: true,
       aiChat: true,
       aiMonthlyLimit: 300,
+      maxStaff: 10,
     },
     highlights: [
       'تمام امکانات پلن حرفه‌ای',

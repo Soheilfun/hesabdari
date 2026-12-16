@@ -32,6 +32,7 @@
 
 import { handleChat } from './chat.js';
 import { emailProviderStatus, sendVerificationEmail } from './email.js';
+import { paymentGatewayStatus, requestGatewayPayment, verifyGatewayPayment } from './payment.js';
 import { FEATURE_LABELS, PLANS, PLAN_LIST, TRIAL_DAYS, daysRemaining, isExpired, resolveFeatures } from './plans.js';
 
 const TOKEN_TTL_MS = 1000 * 60 * 60 * 24 * 30; // ۳۰ روز
@@ -48,8 +49,11 @@ const REQ_PANEL_LIMIT = 5;
 const REQ_PANEL_WINDOW_MS = 60 * 60 * 1000;
 const ALLOWED_TYPES = new Set([
   'settings', 'account', 'contact', 'product',
-  'invoice', 'txn', 'cheque', 'budget', 'doc', 'order',
+  'invoice', 'txn', 'cheque', 'budget', 'doc', 'order', 'adjust', 'installment',
 ]);
+const STAFF_ROLES = new Set(['manager', 'cashier', 'storekeeper']);
+/** نوع رکوردهایی که کاربر غیرمدیر (صندوقدار/انباردار) اجازهٔ نوشتن روی آن‌ها را ندارد */
+const STAFF_READONLY_TYPES = new Set(['settings', 'account', 'budget', 'doc']);
 const RESERVED_USERNAMES = new Set(['admin', 'root', 'default', 'system', 'support', 'api', 'app', 'shop']);
 
 const migratedDbs = new WeakSet();
@@ -274,6 +278,35 @@ async function ensureSchema(env) {
         )`,
       ),
       env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_audit_at ON audit_log (at)'),
+      env.DB.prepare(
+        `CREATE TABLE IF NOT EXISTS staff (
+          id             TEXT    PRIMARY KEY,
+          tenant_id      TEXT    NOT NULL,
+          username       TEXT    NOT NULL UNIQUE,
+          password_hash  TEXT    NOT NULL,
+          name           TEXT    NOT NULL,
+          role           TEXT    NOT NULL DEFAULT 'cashier',
+          active         INTEGER NOT NULL DEFAULT 1,
+          created_at     INTEGER NOT NULL
+        )`,
+      ),
+      env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_staff_tenant ON staff (tenant_id)'),
+      env.DB.prepare(
+        `CREATE TABLE IF NOT EXISTS payments (
+          id          TEXT    PRIMARY KEY,
+          tenant_id   TEXT    NOT NULL,
+          plan        TEXT    NOT NULL,
+          period      TEXT    NOT NULL DEFAULT 'monthly',
+          amount      INTEGER NOT NULL,
+          authority   TEXT    NOT NULL DEFAULT '',
+          status      TEXT    NOT NULL DEFAULT 'pending',
+          ref_id      TEXT    NOT NULL DEFAULT '',
+          card_pan    TEXT    NOT NULL DEFAULT '',
+          created_at  INTEGER NOT NULL,
+          paid_at     INTEGER NOT NULL DEFAULT 0
+        )`,
+      ),
+      env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_payments_tenant ON payments (tenant_id, created_at)'),
     ]);
 
     const { results } = await env.DB.prepare('PRAGMA table_info(records)').all();
@@ -394,18 +427,46 @@ function defaultOwnerTenant() {
   };
 }
 
+function ownerActor(tenant) {
+  return { kind: 'owner', role: 'owner', name: tenant?.name || 'مالک', username: tenant?.username || 'owner', id: '' };
+}
+
+function staffActor(row) {
+  return { kind: 'staff', role: row.role, name: row.name, username: row.username, id: row.id };
+}
+
 async function resolveSessionTenant(env, session) {
   const tid = session.tid || 'default';
-  if (tid === 'default') return { tenant: defaultOwnerTenant(), error: null };
-  const row = await env.DB.prepare('SELECT * FROM tenants WHERE id = ?1').bind(tid).first();
-  if (!row) return { tenant: null, error: fail(401, 'unauthorized', 'حساب کاربری یافت نشد. دوباره وارد شوید.') };
-  if (row.status === 'suspended') {
-    return { tenant: null, error: fail(403, 'account_suspended', 'حساب کاربری شما موقتاً غیرفعال شده است. با پشتیبانی تماس بگیرید.') };
+  let tenant;
+  if (tid === 'default') {
+    tenant = defaultOwnerTenant();
+  } else {
+    const row = await env.DB.prepare('SELECT * FROM tenants WHERE id = ?1').bind(tid).first();
+    if (!row) return { tenant: null, actor: null, error: fail(401, 'unauthorized', 'حساب کاربری یافت نشد. دوباره وارد شوید.') };
+    if (row.status === 'suspended') {
+      return { tenant: null, actor: null, error: fail(403, 'account_suspended', 'حساب کاربری شما موقتاً غیرفعال شده است. با پشتیبانی تماس بگیرید.') };
+    }
+    if (isExpired(row.expires_at)) {
+      return { tenant: null, actor: null, error: fail(403, 'subscription_expired', 'مهلت اشتراک یا دورهٔ آزمایشی شما به پایان رسیده است. لطفاً پلن خود را تمدید کنید.') };
+    }
+    tenant = serializeTenant(row);
   }
-  if (isExpired(row.expires_at)) {
-    return { tenant: null, error: fail(403, 'subscription_expired', 'مهلت اشتراک یا دورهٔ آزمایشی شما به پایان رسیده است. لطفاً پلن خود را تمدید کنید.') };
+
+  if (session.role === 'staff') {
+    const st = await env.DB.prepare('SELECT * FROM staff WHERE id = ?1 AND tenant_id = ?2').bind(session.sid || '', tid).first();
+    if (!st) return { tenant: null, actor: null, error: fail(401, 'unauthorized', 'کاربر یافت نشد. دوباره وارد شوید.') };
+    if (!Number(st.active)) return { tenant: null, actor: null, error: fail(403, 'account_suspended', 'دسترسی این کاربر توسط مدیر فروشگاه غیرفعال شده است.') };
+    return { tenant, actor: staffActor(st), error: null };
   }
-  return { tenant: serializeTenant(row), error: null };
+  return { tenant, actor: ownerActor(tenant), error: null };
+}
+
+/** آیا نام کاربری در هیچ پنل یا کاربر زیرمجموعه‌ای استفاده نشده است؟ */
+async function usernameTaken(env, username) {
+  const t = await env.DB.prepare('SELECT id FROM tenants WHERE username = ?1').bind(username).first();
+  if (t) return true;
+  const s = await env.DB.prepare('SELECT id FROM staff WHERE username = ?1').bind(username).first();
+  return !!s;
 }
 
 async function seedTenantSettings(env, tenantId, { shopName, name, phone }) {
@@ -482,7 +543,7 @@ async function handleLogin(request, env) {
   const password = String(body.password || '');
   if (!password) return fail(400, 'bad_password', 'رمز عبور را وارد کنید.');
 
-  // ورود کاربر چندمستأجره با نام کاربری یا ایمیل
+  // ورود کاربر چندمستأجره یا همکار (صندوقدار/انباردار/مدیر) با نام کاربری یا ایمیل
   if (rawUser) {
     const uClean = cleanUsername(rawUser);
     const eClean = cleanEmail(rawUser);
@@ -490,24 +551,53 @@ async function handleLogin(request, env) {
       "SELECT * FROM tenants WHERE username = ?1 OR (email != '' AND email = ?2) LIMIT 1",
     ).bind(uClean, eClean).first();
 
-    if (!row || !(await verifyPassword(password, row.password_hash))) {
+    if (row) {
+      if (!(await verifyPassword(password, row.password_hash))) {
+        await hitRateLimit(env, key, LOGIN_WINDOW_MS, now);
+        await audit(env, 'login_failed', 'tenant', rawUser, request);
+        await new Promise((r) => setTimeout(r, 350));
+        return fail(401, 'bad_credentials', 'نام کاربری یا رمز عبور نادرست است.');
+      }
+      if (row.status === 'suspended') {
+        return fail(403, 'account_suspended', 'حساب کاربری شما غیرفعال شده است. با پشتیبانی تماس بگیرید.');
+      }
+      if (isExpired(row.expires_at)) {
+        return fail(403, 'subscription_expired', 'مهلت دورهٔ آزمایشی یا اشتراک شما به پایان رسیده است. برای تمدید با پشتیبانی تماس بگیرید.');
+      }
+      await clearRateLimit(env, key);
+      await audit(env, 'login', 'tenant', row.id, request);
+      const tenant = serializeTenant(row);
+      const issued = await issueToken(env, { sub: row.username, tid: row.id, role: 'tenant' });
+      return json({ ...issued, tenant, actor: ownerActor(tenant) });
+    }
+
+    // جست‌وجو در جدول همکاران (صندوقدار / انباردار / مدیر داخلی)
+    const st = await env.DB.prepare('SELECT * FROM staff WHERE username = ?1 LIMIT 1').bind(uClean).first();
+    if (!st || !(await verifyPassword(password, st.password_hash))) {
       await hitRateLimit(env, key, LOGIN_WINDOW_MS, now);
-      await audit(env, 'login_failed', 'tenant', rawUser, request);
+      await audit(env, 'login_failed', 'staff', rawUser, request);
       await new Promise((r) => setTimeout(r, 350));
       return fail(401, 'bad_credentials', 'نام کاربری یا رمز عبور نادرست است.');
     }
-
-    if (row.status === 'suspended') {
-      return fail(403, 'account_suspended', 'حساب کاربری شما غیرفعال شده است. با پشتیبانی تماس بگیرید.');
+    if (!Number(st.active)) {
+      return fail(403, 'account_suspended', 'دسترسی این کاربر توسط مدیر فروشگاه غیرفعال شده است.');
     }
-    if (isExpired(row.expires_at)) {
-      return fail(403, 'subscription_expired', 'مهلت دورهٔ آزمایشی یا اشتراک شما به پایان رسیده است. برای تمدید با پشتیبانی تماس بگیرید.');
+
+    let parentTenant;
+    if (st.tenant_id === 'default') {
+      parentTenant = defaultOwnerTenant();
+    } else {
+      const prow = await env.DB.prepare('SELECT * FROM tenants WHERE id = ?1').bind(st.tenant_id).first();
+      if (!prow) return fail(401, 'bad_credentials', 'فروشگاه مرتبط با این کاربر یافت نشد.');
+      if (prow.status === 'suspended') return fail(403, 'account_suspended', 'پنل این فروشگاه غیرفعال شده است.');
+      if (isExpired(prow.expires_at)) return fail(403, 'subscription_expired', 'اشتراک این فروشگاه به پایان رسیده است.');
+      parentTenant = serializeTenant(prow);
     }
 
     await clearRateLimit(env, key);
-    await audit(env, 'login', 'tenant', row.id, request);
-    const issued = await issueToken(env, { sub: row.username, tid: row.id, role: 'tenant' });
-    return json({ ...issued, tenant: serializeTenant(row) });
+    await audit(env, 'staff_login', 'staff', st.id, request);
+    const issued = await issueToken(env, { sub: st.username, tid: st.tenant_id, sid: st.id, role: 'staff', staffRole: st.role });
+    return json({ ...issued, tenant: parentTenant, actor: staffActor(st) });
   }
 
   // سازگاری با رمز مشترک قدیمی (مالک اصلی) وقتی نام کاربری خالی است
@@ -523,8 +613,9 @@ async function handleLogin(request, env) {
 
   await clearRateLimit(env, key);
   await audit(env, 'login', 'owner', 'default', request);
+  const owner = defaultOwnerTenant();
   const issued = await issueToken(env, { sub: 'owner', tid: 'default', role: 'owner' });
-  return json({ ...issued, tenant: defaultOwnerTenant() });
+  return json({ ...issued, tenant: owner, actor: ownerActor(owner) });
 }
 
 /* --------------------- ثبت‌نام رایگان ۷ روزه + کد ایمیل --------------------- */
@@ -560,8 +651,7 @@ async function handleSendOtp(request, env) {
     return fail(400, 'bad_phone', 'شماره موبایل معتبر نیست (مثلاً 09123456789).');
   }
 
-  const existingUser = await env.DB.prepare('SELECT id FROM tenants WHERE username = ?1').bind(username).first();
-  if (existingUser) return fail(409, 'username_taken', 'این نام کاربری قبلاً انتخاب شده است.');
+  if (await usernameTaken(env, username)) return fail(409, 'username_taken', 'این نام کاربری قبلاً انتخاب شده است.');
 
   const existingEmail = await env.DB.prepare('SELECT id FROM tenants WHERE email = ?1').bind(email).first();
   if (existingEmail) return fail(409, 'email_taken', 'با این ایمیل قبلاً حسابی ساخته شده است. از بخش ورود وارد شوید.');
@@ -695,12 +785,13 @@ async function handleState(env, tenant, url) {
   return json({ serverTime: Date.now(), records: await changesSince(env, tenant.id, since) });
 }
 
-async function handleSync(request, env, tenant) {
+async function handleSync(request, env, tenant, actor) {
   const body = await request.json().catch(() => ({}));
   const ops = Array.isArray(body.ops) ? body.ops : [];
   if (ops.length > MAX_OPS_PER_SYNC) {
     return fail(413, 'too_many_ops', `حداکثر ${MAX_OPS_PER_SYNC} تغییر در هر درخواست.`);
   }
+  const restrictedStaff = actor && actor.kind === 'staff' && actor.role !== 'manager';
 
   // بررسی محدودیت تعداد کالا/فاکتور پلن برای ثبت‌های جدید
   const maxProducts = Number(tenant.features?.maxProducts ?? -1);
@@ -737,6 +828,11 @@ async function handleSync(request, env, tenant) {
 
   for (const op of ops) {
     if (!op || typeof op.id !== 'string' || !ALLOWED_TYPES.has(op.type)) continue;
+    // محدودیت دسترسی سمت سرور برای صندوقدار و انباردار
+    if (restrictedStaff) {
+      if (STAFF_READONLY_TYPES.has(op.type)) continue;
+      if (op.deleted && (op.type === 'invoice' || op.type === 'txn')) continue;
+    }
     const storedId = dbKey(tenant.id, op.id);
     const rawTs = Number(op.updatedAt);
     const updatedAt = Number.isFinite(rawTs) && rawTs > 0
@@ -1044,10 +1140,27 @@ async function handleAdminLogin(request, env) {
 async function handleAdminOverview(env) {
   const { results: tenantRows } = await env.DB.prepare('SELECT * FROM tenants ORDER BY created_at DESC').all();
   const { results: reqRows } = await env.DB.prepare('SELECT * FROM panel_requests ORDER BY created_at DESC LIMIT 200').all();
+  const { results: payRows } = await env.DB.prepare('SELECT * FROM payments ORDER BY created_at DESC LIMIT 100').all();
   const tenants = (tenantRows || []).map(serializeTenant);
+  const tenantById = Object.fromEntries(tenants.map((t) => [t.id, t]));
   const requests = (reqRows || []).map((r) => ({
     id: r.id, name: r.name, shopName: r.shop_name, phone: r.phone,
     email: r.email, plan: r.plan, note: r.note, status: r.status, createdAt: r.created_at,
+  }));
+  const payments = (payRows || []).map((p) => ({
+    id: p.id,
+    tenantId: p.tenant_id,
+    shopName: tenantById[p.tenant_id]?.shopName || p.tenant_id,
+    username: tenantById[p.tenant_id]?.username || '',
+    plan: p.plan,
+    planName: PLANS[p.plan]?.name || p.plan,
+    period: p.period,
+    amount: Number(p.amount) || 0,
+    status: p.status,
+    refId: p.ref_id || '',
+    cardPan: p.card_pan || '',
+    createdAt: Number(p.created_at) || 0,
+    paidAt: Number(p.paid_at) || 0,
   }));
 
   return json({
@@ -1057,12 +1170,15 @@ async function handleAdminOverview(env) {
       trialTenants: tenants.filter((t) => t.plan === 'trial' && !t.expired).length,
       expiredTenants: tenants.filter((t) => t.expired).length,
       newRequests: requests.filter((r) => r.status === 'new').length,
+      paidRevenue: payments.filter((p) => p.status === 'paid').reduce((s, p) => s + p.amount, 0),
     },
     tenants,
     requests,
+    payments,
     plans: PLAN_LIST,
     featureLabels: FEATURE_LABELS,
     emailStatus: emailProviderStatus(env),
+    paymentStatus: paymentGatewayStatus(env),
   });
 }
 
@@ -1085,8 +1201,7 @@ async function handleAdminCreateTenant(request, env) {
   }
   if (password.length < 6) return fail(400, 'bad_password', 'رمز عبور حداقل ۶ کاراکتر باشد.');
 
-  const dup = await env.DB.prepare('SELECT id FROM tenants WHERE username = ?1').bind(username).first();
-  if (dup) return fail(409, 'username_taken', 'این نام کاربری قبلاً استفاده شده است.');
+  if (await usernameTaken(env, username)) return fail(409, 'username_taken', 'این نام کاربری قبلاً استفاده شده است.');
 
   const now = Date.now();
   const id = `t_${now.toString(36)}_${randomHex(3)}`;
@@ -1157,10 +1272,200 @@ async function handleAdminUpdateTenant(request, env, id) {
 async function handleAdminDeleteTenant(request, env, id) {
   await env.DB.batch([
     env.DB.prepare('DELETE FROM records WHERE tenant_id = ?1').bind(id),
+    env.DB.prepare('DELETE FROM staff WHERE tenant_id = ?1').bind(id),
+    env.DB.prepare('DELETE FROM payments WHERE tenant_id = ?1').bind(id),
     env.DB.prepare('DELETE FROM tenants WHERE id = ?1').bind(id),
   ]);
   await audit(env, 'admin_delete_tenant', 'tenant', id, request);
   return json({ ok: true });
+}
+
+/* --------------------- همکاران فروشگاه (صندوقدار/انباردار) --------------------- */
+
+const canManageStaff = (actor) => actor && (actor.kind === 'owner' || actor.role === 'manager');
+
+async function handleStaffList(env, tenant, actor) {
+  if (!canManageStaff(actor)) return fail(403, 'forbidden', 'فقط مالک یا مدیر فروشگاه به بخش همکاران دسترسی دارد.');
+  const { results } = await env.DB.prepare(
+    'SELECT id, username, name, role, active, created_at FROM staff WHERE tenant_id = ?1 ORDER BY created_at DESC',
+  ).bind(tenant.id).all();
+  return json({
+    staff: (results || []).map((r) => ({
+      id: r.id, username: r.username, name: r.name, role: r.role, active: !!r.active, createdAt: r.created_at,
+    })),
+    maxStaff: Number(tenant.features?.maxStaff ?? 10),
+  });
+}
+
+async function handleStaffCreate(request, env, tenant, actor) {
+  if (!canManageStaff(actor)) return fail(403, 'forbidden', 'فقط مالک یا مدیر فروشگاه می‌تواند کاربر جدید بسازد.');
+  const body = await request.json().catch(() => ({}));
+  const name = String(body.name || '').trim().slice(0, 60);
+  const username = cleanUsername(body.username);
+  const password = String(body.password || '');
+  const role = STAFF_ROLES.has(body.role) ? body.role : 'cashier';
+
+  if (name.length < 2) return fail(400, 'bad_name', 'نام همکار را وارد کنید.');
+  if (!/^[a-z0-9_.-]{3,30}$/.test(username) || RESERVED_USERNAMES.has(username)) {
+    return fail(400, 'bad_username', 'نام کاربری باید ۳ تا ۳۰ کاراکتر انگلیسی باشد.');
+  }
+  if (password.length < 6) return fail(400, 'bad_password', 'رمز عبور حداقل ۶ کاراکتر باشد.');
+
+  const maxStaff = Number(tenant.features?.maxStaff ?? 10);
+  const cntRow = await env.DB.prepare('SELECT COUNT(*) AS cnt FROM staff WHERE tenant_id = ?1').bind(tenant.id).first();
+  if (maxStaff > 0 && Number(cntRow?.cnt || 0) >= maxStaff) {
+    return fail(403, 'staff_limit', `سقف ${maxStaff} همکار در پلن فعلی شما تکمیل است. برای افزودن کاربر بیشتر پلن خود را ارتقا دهید.`);
+  }
+  if (await usernameTaken(env, username)) {
+    return fail(409, 'username_taken', 'این نام کاربری قبلاً انتخاب شده است.');
+  }
+
+  const id = `st_${Date.now().toString(36)}_${randomHex(3)}`;
+  const passwordHash = await hashPassword(password);
+  await env.DB.prepare(
+    'INSERT INTO staff (id, tenant_id, username, password_hash, name, role, active, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7)',
+  ).bind(id, tenant.id, username, passwordHash, name, role, Date.now()).run();
+
+  await audit(env, 'staff_create', 'staff', id, request);
+  return json({ ok: true, member: { id, username, name, role, active: true } }, 201);
+}
+
+async function handleStaffUpdate(request, env, tenant, actor, staffId) {
+  if (!canManageStaff(actor)) return fail(403, 'forbidden', 'دسترسی مجاز نیست.');
+  const existing = await env.DB.prepare('SELECT * FROM staff WHERE id = ?1 AND tenant_id = ?2').bind(staffId, tenant.id).first();
+  if (!existing) return fail(404, 'not_found', 'کاربر یافت نشد.');
+
+  const body = await request.json().catch(() => ({}));
+  const name = body.name !== undefined ? String(body.name).trim().slice(0, 60) : existing.name;
+  const role = body.role && STAFF_ROLES.has(body.role) ? body.role : existing.role;
+  const active = body.active !== undefined ? (body.active ? 1 : 0) : existing.active;
+  const passwordHash = body.password && String(body.password).length >= 6
+    ? await hashPassword(String(body.password))
+    : existing.password_hash;
+
+  await env.DB.prepare(
+    'UPDATE staff SET name = ?3, role = ?4, active = ?5, password_hash = ?6 WHERE id = ?1 AND tenant_id = ?2',
+  ).bind(staffId, tenant.id, name, role, active, passwordHash).run();
+  await audit(env, 'staff_update', 'staff', staffId, request);
+  return json({ ok: true });
+}
+
+async function handleStaffDelete(request, env, tenant, actor, staffId) {
+  if (!canManageStaff(actor)) return fail(403, 'forbidden', 'دسترسی مجاز نیست.');
+  await env.DB.prepare('DELETE FROM staff WHERE id = ?1 AND tenant_id = ?2').bind(staffId, tenant.id).run();
+  await audit(env, 'staff_delete', 'staff', staffId, request);
+  return json({ ok: true });
+}
+
+/* --------------------- درگاه پرداخت آنلاین (زرین‌پال / زیبال) --------------------- */
+
+function paymentResultHtml({ ok, title, message, refId }) {
+  const color = ok ? '#0E9E68' : '#E04747';
+  const badge = ok ? '✓' : '✕';
+  return new Response(`<!doctype html>
+<html lang="fa" dir="rtl"><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>${title} — حساب‌یار</title>
+<style>body{margin:0;min-height:100dvh;display:grid;place-items:center;padding:20px;background:#F5F6FB;font-family:Tahoma,sans-serif;color:#0E1526}
+.box{width:min(440px,100%);background:#fff;border:1px solid #E5E8F1;border-radius:22px;padding:30px 24px;text-align:center;box-shadow:0 20px 44px -22px rgba(14,21,38,.25)}
+.ic{width:60px;height:60px;border-radius:50%;margin:0 auto 14px;display:grid;place-items:center;font-size:28px;font-weight:bold;color:#fff;background:${color}}
+.ref{margin:14px 0;padding:10px;border-radius:12px;background:#F5F6FB;font-family:monospace;font-size:15px}
+a{display:inline-block;margin-top:16px;padding:12px 24px;border-radius:12px;background:#2B59FF;color:#fff;text-decoration:none;font-weight:bold}</style>
+</head><body><div class="box"><div class="ic">${badge}</div><h2>${title}</h2><p style="color:#59637C;line-height:1.8">${message}</p>
+${refId ? `<div class="ref">کد پیگیری: ${refId}</div>` : ''}
+<a href="/app.html">ورود به پنل حساب‌یار</a></div></body></html>`, {
+    status: 200,
+    headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' },
+  });
+}
+
+async function handlePaymentStart(request, env, tenant, url) {
+  if (tenant.id === 'default') {
+    return fail(400, 'owner_account', 'حساب مالک اصلی نیاز به خرید اشتراک ندارد.');
+  }
+  const gw = paymentGatewayStatus(env);
+  if (!gw.configured) {
+    return fail(503, 'gateway_not_configured', 'درگاه پرداخت آنلاین هنوز روی سرور فعال نشده است.');
+  }
+
+  const body = await request.json().catch(() => ({}));
+  const planKey = ['starter', 'pro', 'vip'].includes(body.plan) ? body.plan : 'pro';
+  const period = body.period === 'yearly' ? 'yearly' : 'monthly';
+  const planObj = PLANS[planKey];
+  const amount = period === 'yearly' ? planObj.priceYearly : planObj.priceMonthly;
+  if (!amount || amount <= 0) return fail(400, 'bad_plan', 'پلن انتخاب‌شده معتبر نیست.');
+
+  const id = `pay_${Date.now().toString(36)}_${randomHex(4)}`;
+  const callbackUrl = `${url.origin}/api/payment/callback?pid=${encodeURIComponent(id)}`;
+  const description = `اشتراک ${period === 'yearly' ? 'سالانه' : 'ماهانه'} پلن ${planObj.name} حساب‌یار — ${tenant.shopName || tenant.username}`;
+
+  const started = await requestGatewayPayment(env, {
+    amountToman: amount,
+    description,
+    callbackUrl,
+    email: tenant.email,
+    mobile: tenant.phone,
+    orderId: id,
+  });
+
+  await env.DB.prepare(
+    `INSERT INTO payments (id, tenant_id, plan, period, amount, authority, status, created_at)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pending', ?7)`,
+  ).bind(id, tenant.id, planKey, period, amount, started.authority, Date.now()).run();
+
+  await audit(env, 'payment_start', 'payment', id, request);
+  return json({ ok: true, paymentId: id, payUrl: started.payUrl, gateway: started.gateway });
+}
+
+async function handlePaymentCallback(request, env, url) {
+  const pid = url.searchParams.get('pid') || '';
+  const authority = url.searchParams.get('Authority') || url.searchParams.get('trackId') || '';
+  const statusParam = url.searchParams.get('Status') || '';
+  const successParam = url.searchParams.get('success');
+
+  const row = pid
+    ? await env.DB.prepare('SELECT * FROM payments WHERE id = ?1').bind(pid).first()
+    : (authority ? await env.DB.prepare('SELECT * FROM payments WHERE authority = ?1').bind(authority).first() : null);
+
+  if (!row) {
+    return paymentResultHtml({ ok: false, title: 'تراکنش یافت نشد', message: 'اطلاعات پرداخت در سیستم یافت نشد.' });
+  }
+  if (row.status === 'paid') {
+    return paymentResultHtml({ ok: true, title: 'اشتراک شما فعال است', message: 'این پرداخت قبلاً تأیید شده و اشتراک شما فعال شده است.', refId: row.ref_id });
+  }
+
+  const cancelled = (statusParam && statusParam !== 'OK') || (successParam !== null && successParam !== '1');
+  if (cancelled) {
+    await env.DB.prepare("UPDATE payments SET status = 'failed' WHERE id = ?1").bind(row.id).run();
+    return paymentResultHtml({ ok: false, title: 'پرداخت لغو شد', message: 'پرداخت توسط شما لغو شد یا تکمیل نشد. هیچ مبلغی از حساب شما کسر نشده است.' });
+  }
+
+  const verified = await verifyGatewayPayment(env, { authority: authority || row.authority, amountToman: row.amount });
+  if (!verified.ok) {
+    await env.DB.prepare("UPDATE payments SET status = 'failed' WHERE id = ?1").bind(row.id).run();
+    return paymentResultHtml({ ok: false, title: 'پرداخت تأیید نشد', message: verified.message || 'تأیید تراکنش از سوی بانک ناموفق بود.' });
+  }
+
+  const days = row.period === 'yearly' ? 365 : 30;
+  const now = Date.now();
+  const tenantRow = await env.DB.prepare('SELECT expires_at FROM tenants WHERE id = ?1').bind(row.tenant_id).first();
+  const base = Math.max(now, Number(tenantRow?.expires_at) || 0);
+  const newExpires = base + days * 24 * 60 * 60 * 1000;
+
+  await env.DB.batch([
+    env.DB.prepare("UPDATE payments SET status = 'paid', ref_id = ?2, card_pan = ?3, paid_at = ?4 WHERE id = ?1")
+      .bind(row.id, verified.refId, verified.cardPan, now),
+    env.DB.prepare("UPDATE tenants SET plan = ?2, status = 'active', expires_at = ?3 WHERE id = ?1")
+      .bind(row.tenant_id, row.plan, newExpires),
+  ]);
+
+  await audit(env, 'payment_paid', 'payment', `${row.tenant_id}:${row.id}`, request);
+  const planName = PLANS[row.plan]?.name || row.plan;
+  return paymentResultHtml({
+    ok: true,
+    title: 'پرداخت موفق — اشتراک فعال شد',
+    message: `پلن «${planName}» به مدت ${days} روز روی پنل شما فعال شد. می‌توانید وارد برنامه شوید.`,
+    refId: verified.refId,
+  });
 }
 
 async function handleAdminUpdateRequest(request, env, id) {
@@ -1190,8 +1495,11 @@ export async function onRequest(context) {
         plans: PLAN_LIST,
         featureLabels: FEATURE_LABELS,
         emailConfigured: emailProviderStatus(env).configured,
+        paymentGateway: paymentGatewayStatus(env),
       });
     }
+    if (path === 'payment/status' && method === 'GET') return json(paymentGatewayStatus(env));
+    if (path === 'payment/callback' && method === 'GET') return await handlePaymentCallback(request, env, url);
     if (path === 'auth/login' && method === 'POST') return await handleLogin(request, env);
     if (path === 'auth/register/send-code' && method === 'POST') return await handleSendOtp(request, env);
     if (path === 'auth/register/verify' && method === 'POST') return await handleVerifyOtp(request, env);
@@ -1230,17 +1538,33 @@ export async function onRequest(context) {
       return fail(401, 'unauthorized', 'نشست معتبر نیست. دوباره وارد شوید.');
     }
 
-    const { tenant, error } = await resolveSessionTenant(env, session);
+    const { tenant, actor, error } = await resolveSessionTenant(env, session);
     if (error) return error;
 
     if (path === 'auth/session' && method === 'GET') {
-      return json({ ok: true, expiresAt: session.exp, tenant });
+      return json({ ok: true, expiresAt: session.exp, tenant, actor });
     }
     if (path === 'state' && method === 'GET') return await handleState(env, tenant, url);
-    if (path === 'sync' && method === 'POST') return await handleSync(request, env, tenant);
-    if (path === 'export' && method === 'GET') return await handleExport(env, tenant);
-    if (path === 'reset' && method === 'POST') return await handleReset(request, env, tenant);
+    if (path === 'sync' && method === 'POST') return await handleSync(request, env, tenant, actor);
+    if (path === 'export' && method === 'GET') {
+      if (actor.kind === 'staff' && actor.role !== 'manager') return fail(403, 'forbidden', 'دسترسی به خروجی کامل مجاز نیست.');
+      return await handleExport(env, tenant);
+    }
+    if (path === 'reset' && method === 'POST') {
+      if (actor.kind === 'staff') return fail(403, 'forbidden', 'فقط مالک پنل می‌تواند داده‌ها را پاک کند.');
+      return await handleReset(request, env, tenant);
+    }
     if (path === 'chat' && method === 'POST') return await handleTenantChat(request, env, tenant);
+
+    // مدیریت همکاران فروشگاه (صندوقدار/انباردار/مدیر)
+    if (path === 'staff' && method === 'GET') return await handleStaffList(env, tenant, actor);
+    if (path === 'staff' && method === 'POST') return await handleStaffCreate(request, env, tenant, actor);
+    const staffMatch = path.match(/^staff\/([^/]+)$/);
+    if (staffMatch && method === 'PUT') return await handleStaffUpdate(request, env, tenant, actor, staffMatch[1]);
+    if (staffMatch && method === 'DELETE') return await handleStaffDelete(request, env, tenant, actor, staffMatch[1]);
+
+    // شروع پرداخت آنلاین اشتراک (زرین‌پال / زیبال)
+    if (path === 'payment/start' && method === 'POST') return await handlePaymentStart(request, env, tenant, url);
 
     return fail(404, 'not_found', 'مسیر یافت نشد.');
   } catch (err) {

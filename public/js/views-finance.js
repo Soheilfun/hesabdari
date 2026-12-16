@@ -5,9 +5,11 @@
 
 import {
   ACCOUNT_TYPES, CARD_THEMES, CHEQUE_KINDS, CHEQUE_STATUS, CONTACT_ROLES, DOC_TYPES,
-  EXPENSE_CATS, INCOME_CATS, IRAN_BANKS, PAY_METHODS, SALES_SIGN,
-  accountBalance, accountSummary, breakdownByCategory, cardThemeOf, cashTotal,
-  currentMonthKey, esc, faNum, formatCardNumber, invoiceBalance,
+  EXPENSE_CATS, INCOME_CATS, IRAN_BANKS, PAY_METHODS, PRICE_TIERS, SALES_SIGN,
+  STAFF_ROLES, STAFF_ROLE_LABELS,
+  accountBalance, accountSummary, breakdownByCategory, canActor, cardThemeOf, cashTotal,
+  currentMonthKey, debtReminderText, esc, faNum, formatCardNumber, formatWhatsappUrl,
+  installmentStatusOf, invoiceBalance,
   isLedgerExpense, isLedgerIncome, isoPlusDays, isoToJalali, lastMonthKeys,
   matchPeriod, money, moneyShort, monthExpense, monthIncome, monthKey,
   monthKeyLabel, monthSalesProfit, monthTxns, num, openCheques, payable,
@@ -506,12 +508,13 @@ export const accounts = {
 /* ============================ طرف حساب‌ها ============================ */
 
 function contactForm(ctx, contact) {
-  const c = contact || { name: '', role: 'مشتری', phone: '', nid: '', address: '', note: '' };
+  const c = contact || { name: '', role: 'مشتری', priceTier: 'retail', phone: '', nid: '', address: '', note: '' };
   openDrawer({
     title: contact ? 'ویرایش طرف حساب' : 'طرف حساب جدید',
     body: `<div class="form-grid">
       ${text('name', 'نام', c.name)}
       ${select('role', 'نوع', CONTACT_ROLES, c.role)}
+      ${select('priceTier', 'سطح قیمت پیش‌فرض', PRICE_TIERS, c.priceTier || 'retail')}
       ${text('phone', 'تلفن', c.phone)}
       ${text('nid', 'کد ملی / اقتصادی', c.nid)}
       ${text('address', 'آدرس', c.address, { span: true })}
@@ -621,10 +624,12 @@ function contactSheet(ctx, contact) {
   const received = sum(txns.filter((t) => t.type === 'درآمد' && !t.accrual), (t) => t.amount);
   const paidOut = sum(txns.filter((t) => t.type === 'هزینه' && !t.accrual), (t) => t.amount);
 
+  const waHref = balance > 0 ? formatWhatsappUrl(contact.phone, debtReminderText(state, contact, balance)) : '';
+
   openDrawer({
     title: contact.name,
     wide: true,
-    extraActions: '<button type="button" class="btn btn-primary btn-sm" data-sheet-settle>تسویه / پرداخت</button><button type="button" class="btn btn-sm" data-sheet-edit>ویرایش اطلاعات</button>',
+    extraActions: `<button type="button" class="btn btn-primary btn-sm" data-sheet-settle>تسویه / پرداخت</button>${waHref ? `<a class="btn btn-sm" href="${esc(waHref)}" target="_blank" rel="noopener" style="color:var(--green)">یادآوری واتساپ</a>` : ''}<button type="button" class="btn btn-sm" data-sheet-edit>ویرایش اطلاعات</button>`,
     body: `
       <div class="grid cols-4">
         ${stat({
@@ -1516,14 +1521,292 @@ export const reports = {
   },
 };
 
+/* ======================= اقساط و سررسید نسیه‌ها ======================= */
+
+function payInstallmentDrawer(ctx, inst) {
+  const { state, store } = ctx;
+  openDrawer({
+    title: `ثبت پرداخت قسط ${faNum(inst.no || '')}`,
+    submitLabel: 'تأیید دریافت قسط',
+    body: `
+      ${banner(`مبلغ قسط: <b>${toman(inst.amount)}</b> — مشتری: <b>${esc(contactName(state, inst.contactId))}</b>`, 'green', icon('calendar'))}
+      <div class="form-grid" style="margin-top:var(--sp-3)">
+        ${dateField('date', 'تاریخ دریافت', todayIso())}
+        ${select('accountId', 'واریز به کارت / صندوق', accountOptions(state), state.accounts[0]?.id || '', { blank: '—' })}
+        ${select('method', 'روش پرداخت', PAY_METHODS.filter((m) => m !== 'اعتباری'), 'کارت به کارت')}
+        ${textarea('note', 'توضیح', inst.note || '')}
+      </div>`,
+    onSubmit(values) {
+      const date = values.date || todayIso();
+      store.batch(() => {
+        const txn = store.put('txn', {
+          date,
+          type: 'درآمد',
+          cat: CAT_COLLECT,
+          amount: num(inst.amount),
+          accountId: values.accountId,
+          contactId: inst.contactId || '',
+          method: values.method || 'کارت به کارت',
+          note: `دریافت ${inst.note || `قسط ${inst.no || ''}`}${values.note && values.note !== inst.note ? ` — ${values.note}` : ''}`,
+          invoiceId: inst.invoiceId || '',
+          settle: !!inst.invoiceId,
+        });
+        store.put('installment', { ...inst, status: 'پرداخت شده', paidDate: date, txnId: txn.id });
+      });
+      toast('پرداخت قسط ثبت شد', 'green');
+      ctx.refresh();
+      return true;
+    },
+  });
+}
+
+function newInstallmentDrawer(ctx) {
+  const { state, store } = ctx;
+  openDrawer({
+    title: 'ثبت قسط / سررسید نسیه دستی',
+    submitLabel: 'ذخیره قسط',
+    body: `<div class="form-grid">
+      ${select('contactId', 'مشتری / طرف حساب', contactOptions(state), '', { blank: '— انتخاب کنید —', span: true })}
+      ${numberField('amount', 'مبلغ قسط (تومان)', '')}
+      ${dateField('due', 'تاریخ سررسید', isoPlusDays(30))}
+      ${textarea('note', 'توضیح', '')}
+    </div>`,
+    onSubmit(values) {
+      if (num(values.amount) <= 0) { toast('مبلغ قسط را وارد کنید.', 'red'); return false; }
+      store.put('installment', {
+        invoiceId: '', invoiceNo: '', contactId: values.contactId || '',
+        no: 1, totalCount: 1, due: values.due || isoPlusDays(30),
+        amount: num(values.amount), status: 'در انتظار', paidDate: '',
+        note: values.note || 'قسط دستی',
+      });
+      toast('قسط ثبت شد', 'green');
+      ctx.refresh();
+      return true;
+    },
+  });
+}
+
+export const installments = {
+  title: 'اقساط و سررسید نسیه‌ها',
+  subtitle: () => 'پیگیری قسط‌های معوق، سررسیدهای نزدیک و ارسال یادآوری واتساپ',
+  actions: () => '<button class="btn btn-primary" data-new-inst>+ ثبت قسط دستی</button>',
+
+  render(ctx) {
+    const { state, query } = ctx;
+    const all = (state.installments || []).slice().sort((a, b) => (a.due || '').localeCompare(b.due || ''));
+    const tab = ctx.params.tab || 'open';
+    const today = todayIso();
+
+    const overdue = all.filter((q) => q.status !== 'پرداخت شده' && q.due && q.due < today);
+    const soon = all.filter((q) => q.status !== 'پرداخت شده' && q.due && q.due >= today && q.due <= isoPlusDays(7));
+    const open = all.filter((q) => q.status !== 'پرداخت شده');
+    const paid = all.filter((q) => q.status === 'پرداخت شده');
+
+    const picked = tab === 'overdue' ? overdue : tab === 'paid' ? paid : tab === 'all' ? all : open;
+    const list = picked.filter((q) => !query || normText(`${contactName(state, q.contactId)} ${q.note || ''} ${q.invoiceNo || ''}`).includes(normText(query)));
+
+    const rows = list.map((q) => {
+      const st = installmentStatusOf(q, today);
+      const contact = state.contacts.find((c) => c.id === q.contactId);
+      const msg = debtReminderText(
+        state,
+        contact,
+        num(q.amount),
+        `یادآوری ${q.note || `قسط شماره ${faNum(q.no || 1)}`} به مبلغ ${toman(q.amount)} با سررسید ${isoToJalali(q.due)}.`,
+      );
+      const wa = formatWhatsappUrl(contact?.phone || '', msg);
+      return {
+        _id: q.id,
+        title: `<b>قسط ${faNum(q.no || 1)}${q.totalCount > 1 ? ` از ${faNum(q.totalCount)}` : ''}</b>${q.invoiceNo ? ` <span class="tiny muted">(فاکتور #${faNum(q.invoiceNo)})</span>` : ''}${q.note ? `<div class="tiny muted">${esc(q.note)}</div>` : ''}`,
+        party: esc(contactName(state, q.contactId)),
+        due: `<span class="nums">${isoToJalali(q.due)}</span>`,
+        amount: money(q.amount),
+        status: chip(st.label, st.tone),
+        actions: rowActions([
+          ...(q.status !== 'پرداخت شده' ? [
+            { icon: icon('check'), title: 'ثبت پرداخت قسط', attrs: `data-pay-inst="${q.id}"` },
+            { icon: icon('share'), title: 'یادآوری در واتساپ', attrs: `data-wa-inst="${esc(wa)}"` },
+          ] : []),
+          { icon: icon('trash'), title: 'حذف قسط', attrs: `data-del-inst="${q.id}"`, danger: true },
+        ]),
+      };
+    });
+
+    return `
+      <div class="grid cols-4" style="margin-bottom:var(--sp-4)">
+        ${stat({ label: 'اقساط معوق', value: faNum(overdue.length), unit: 'قسط', tone: overdue.length ? 'red' : '', hint: overdue.length ? toman(sum(overdue, (x) => x.amount)) : '' })}
+        ${stat({ label: 'نزدیک سررسید (۷ روز)', value: faNum(soon.length), unit: 'قسط', tone: soon.length ? 'orange' : '' })}
+        ${stat({ label: 'جمع اقساط باز', value: moneyShort(sum(open, (x) => x.amount)), unit: 'تومان', tone: 'blue' })}
+        ${stat({ label: 'جمع وصول‌شده', value: moneyShort(sum(paid, (x) => x.amount)), unit: 'تومان', tone: 'green' })}
+      </div>
+      ${tabs([
+        { key: 'open', label: `اقساط باز (${faNum(open.length)})` },
+        { key: 'overdue', label: `معوق (${faNum(overdue.length)})` },
+        { key: 'paid', label: `پرداخت شده (${faNum(paid.length)})` },
+        { key: 'all', label: 'همه' },
+      ], tab, 'data-inst-tab')}
+      ${card({
+        tight: true,
+        body: table([
+          { key: 'title', label: 'قسط / فاکتور' },
+          { key: 'party', label: 'مشتری' },
+          { key: 'due', label: 'سررسید' },
+          { key: 'amount', label: 'مبلغ', num: true },
+          { key: 'status', label: 'وضعیت' },
+          { key: 'actions', label: '' },
+        ], rows, { emptyState: empty('قسطی در این دسته نیست', 'از صفحه «فاکتورها» روی آیکون تقویم هر فاکتور فروش بزنید تا جدول اقساطش ساخته شود.', icon('calendar', 28)) }),
+      })}`;
+  },
+
+  mount(root, ctx) {
+    root.addEventListener('click', async (e) => {
+      if (e.target.closest('[data-new-inst]')) return newInstallmentDrawer(ctx);
+      const tab = e.target.closest('[data-inst-tab]');
+      if (tab) return ctx.setParams({ tab: tab.dataset.instTab });
+      const pay = e.target.closest('[data-pay-inst]');
+      if (pay) {
+        const inst = (ctx.state.installments || []).find((x) => x.id === pay.dataset.payInst);
+        if (inst) payInstallmentDrawer(ctx, inst);
+        return undefined;
+      }
+      const wa = e.target.closest('[data-wa-inst]');
+      if (wa) { window.open(wa.dataset.waInst, '_blank', 'noopener'); return undefined; }
+      const del = e.target.closest('[data-del-inst]');
+      if (del && await confirmDialog({ title: 'حذف قسط؟', message: 'این ردیف قسط حذف می‌شود.' })) {
+        ctx.store.remove('installment', del.dataset.delInst);
+        toast('حذف شد');
+      }
+      return undefined;
+    });
+  },
+};
+
 /* =============================== تنظیمات =============================== */
+
+/** بستن سال مالی: پشتیبان‌گیری خودکار، ثبت سند تراز پایان سال و انتقال مانده‌ها به سال جدید */
+function openFiscalCloseDrawer(ctx) {
+  const { state, store } = ctx;
+  const curYear = Number(currentMonthKey().split('-')[0]) || 1405;
+  const cash = cashTotal(state);
+  const stock = stockValue(state);
+  const rec = receivable(state);
+  const pay = payable(state);
+  const yearTxns = state.txns.filter((t) => monthKey(t.date).startsWith(`${curYear}-`));
+  const yInc = sum(yearTxns.filter(isLedgerIncome), (t) => t.amount);
+  const yExp = sum(yearTxns.filter(isLedgerExpense), (t) => t.amount);
+
+  openDrawer({
+    title: `بستن سال مالی ${faNum(curYear)} و انتقال به ${faNum(curYear + 1)}`,
+    wide: true,
+    submitLabel: `بستن سال مالی ${faNum(curYear)}`,
+    body: `
+      ${banner('پیش از بستن سال مالی، یک فایل پشتیبان کامل JSON به‌صورت خودکار روی دستگاه شما دانلود می‌شود تا تاریخچهٔ کامل سال محفوظ بماند.', 'blue', icon('doc'))}
+      <div class="grid cols-4" style="margin:var(--sp-4) 0">
+        ${stat({ label: 'مانده نقد و کارت‌ها', value: moneyShort(cash), unit: 'تومان', tone: 'blue' })}
+        ${stat({ label: 'ارزش انبار', value: moneyShort(stock), unit: 'تومان', tone: 'orange' })}
+        ${stat({ label: 'طلب از مشتریان', value: moneyShort(rec), unit: 'تومان', tone: 'green' })}
+        ${stat({ label: 'بدهی به تأمین‌کنندگان', value: moneyShort(pay), unit: 'تومان', tone: 'red' })}
+      </div>
+      <div class="panel" style="margin-bottom:var(--sp-4)">
+        <div class="line"><span>جمع درآمد سال ${faNum(curYear)}</span><b class="nums">${toman(yInc)}</b></div>
+        <div class="line"><span>جمع هزینه سال ${faNum(curYear)}</span><b class="nums">${toman(yExp)}</b></div>
+        <div class="line"><span>خالص سود/زیان نقدی سال</span><b class="nums">${toman(yInc - yExp)}</b></div>
+      </div>
+      <label class="check">
+        <input type="checkbox" name="archiveClean" />
+        <span><b>شروع تمیز سال جدید:</b> ماندهٔ نهایی هر کارت به «مانده اولیه» منتقل شود و تراکنش‌ها و فاکتورهای تسویه‌شدهٔ سال ${faNum(curYear)} آرشیو/پاک شوند (فاکتورهای باز و بدهی‌ها حفظ می‌شوند).</span>
+      </label>`,
+    onSubmit(values) {
+      // ۱) دانلود فوری پشتیبان کامل قبل از هر تغییری
+      download(
+        `hesabyar-fiscal-${curYear}-archive.json`,
+        JSON.stringify({ archivedFiscalYear: curYear, archivedAt: Date.now(), state }, null, 2),
+      );
+
+      store.batch(() => {
+        // ۲) ثبت سند رسمی بستن سال مالی در بخش اسناد
+        store.put('doc', {
+          title: `سند اختتامیه و تراز سال مالی ${faNum(curYear)}`,
+          type: 'بستن سال مالی',
+          date: todayIso(),
+          no: `FY-${curYear}`,
+          amount: yInc - yExp,
+          tax: 0,
+          note: `نقد و بانک: ${toman(cash)} | انبار: ${toman(stock)} | طلب: ${toman(rec)} | بدهی: ${toman(pay)} | درآمد: ${toman(yInc)} | هزینه: ${toman(yExp)}`,
+        });
+
+        // ۳) انتقال مانده کارت‌ها و تمیزسازی تراکنش‌های تسویه‌شده سال بسته در صورت انتخاب کاربر
+        if (values.archiveClean) {
+          const openInvIds = new Set(
+            state.invoices.filter((i) => i.kind !== 'پیش‌فاکتور' && invoiceBalance(i, state.txns) > 0).map((i) => i.id),
+          );
+          const finalBalances = new Map(state.accounts.map((a) => [a.id, accountBalance(a.id, state)]));
+
+          // حذف فاکتورهای تسویه‌شدهٔ سال بسته‌شده
+          state.invoices
+            .filter((i) => monthKey(i.date).startsWith(`${curYear}-`) && !openInvIds.has(i.id))
+            .forEach((i) => store.remove('invoice', i.id));
+
+          // حذف تراکنش‌های سال بسته‌شده که مربوط به فاکتورهای باز نیستند
+          state.txns
+            .filter((t) => monthKey(t.date).startsWith(`${curYear}-`) && (!t.invoiceId || !openInvIds.has(t.invoiceId)))
+            .forEach((t) => store.remove('txn', t.id));
+
+          // تنظیم مانده اولیه هر کارت طوری که موجودی فعلی آن دقیقاً برابر مانده اختتامیه بماند
+          state.accounts.forEach((a) => {
+            const targetBal = finalBalances.get(a.id) ?? 0;
+            const remainingFlow = accountBalance(a.id, store.state) - num(a.opening);
+            store.put('account', { ...a, opening: targetBal - remainingFlow });
+          });
+        }
+
+        store.put('settings', { ...state.settings, fiscalYear: curYear + 1 });
+      });
+
+      toast(`سال مالی ${faNum(curYear)} بسته شد و فایل پشتیبان دانلود گردید`, 'green');
+      ctx.refresh();
+      return true;
+    },
+  });
+}
+
+/** کشوی ساخت همکار جدید (صندوقدار / انباردار / مدیر داخلی) */
+function openNewStaffDrawer(onDone) {
+  openDrawer({
+    title: 'افزودن همکار جدید (صندوقدار / انباردار)',
+    submitLabel: 'ساخت کاربر',
+    body: `<div class="form-grid">
+      ${text('name', 'نام و نام خانوادگی همکار', '', { span: true, placeholder: 'مثلاً محمد حسینی' })}
+      ${text('username', 'نام کاربری ورود (انگلیسی)', '', { placeholder: 'مثلاً cashier_1', attrs: 'dir="ltr"' })}
+      ${text('password', 'رمز عبور (حداقل ۶ کاراکتر)', '', { placeholder: '••••••', attrs: 'dir="ltr"' })}
+      ${select('role', 'نقش و سطح دسترسی', STAFF_ROLES, 'cashier', { span: true })}
+    </div>
+    <div class="gate-error" id="stf-err"></div>`,
+    onSubmit(vals, { form, close }) {
+      const errEl = $('#stf-err', form);
+      if (errEl) errEl.textContent = '';
+      const btn = form.closest('.drawer')?.querySelector('[data-submit]');
+      if (btn) btn.disabled = true;
+      api.staffCreate(vals)
+        .then(() => {
+          toast(`کاربر «${vals.username}» ساخته شد`, 'green');
+          close();
+          onDone?.();
+        })
+        .catch((err) => { if (errEl) errEl.textContent = err.message || 'خطا در ساخت کاربر'; })
+        .finally(() => { if (btn) btn.disabled = false; });
+      return false;
+    },
+  });
+}
 
 export const settings = {
   title: 'تنظیمات',
-  subtitle: () => 'مشخصات مغازه، قواعد قیمت‌گذاری و پشتیبان‌گیری',
+  subtitle: () => 'مشخصات مغازه، مدیریت همکاران، بستن سال مالی و پشتیبان‌گیری',
 
   render(ctx) {
     const s = ctx.state.settings;
+    const canStaff = canActor(ctx.store.actor, 'manageStaff');
     return `
       <div class="grid cols-sidebar">
         <div class="stack">
@@ -1549,11 +1832,17 @@ export const settings = {
             </div>
             </form>`,
           })}
+          ${canStaff ? card({
+            title: 'مدیریت همکاران و سطح دسترسی (صندوقدار / انباردار)',
+            actions: '<button type="button" class="btn btn-sm btn-primary" id="add-staff">+ همکار جدید</button>',
+            body: '<div id="staff-list" class="small muted">در حال دریافت لیست همکاران…</div>',
+          }) : ''}
           ${card({
-            title: 'پشتیبان‌گیری و داده‌ها',
-            body: `<p class="small muted">داده‌ها روی سرور ذخیره می‌شوند؛ با این دکمه‌ها می‌توانید نسخه کامل بگیرید یا فایل پشتیبان قبلی را بازیابی کنید.</p>
+            title: 'سال مالی، پشتیبان‌گیری و داده‌ها',
+            body: `<p class="small muted">سال مالی فعال: <b>${faNum(s.fiscalYear || Number(currentMonthKey().split('-')[0]))}</b> — داده‌ها روی سرور ذخیره می‌شوند و هر زمان می‌توانید نسخه پشتیبان بگیرید یا سال مالی را ببندید.</p>
               <input type="file" id="restore-file" accept=".json,application/json" class="is-hidden" />
               <div class="cluster">
+                <button class="btn btn-primary" id="close-fiscal">بستن سال مالی</button>
                 <button class="btn" id="backup">دانلود پشتیبان کامل</button>
                 <button class="btn" id="restore">بازیابی از پشتیبان</button>
                 <button class="btn" id="force-sync">همگام‌سازی کامل مجدد</button>
@@ -1566,22 +1855,75 @@ export const settings = {
           body: `<ul class="small muted" style="padding-inline-start:18px;line-height:2">
             <li>در فرم‌ها با کلید Enter به فیلد بعدی می‌روید و در آخرین فیلد ذخیره می‌شود.</li>
             <li>تاریخ‌ها شمسی و به شکل ۱۴۰۵/۰۵/۰۶ وارد می‌شوند.</li>
-            <li>فاکتور خرید، کالای جدید را خودکار می‌سازد و موجودی را بالا می‌برد.</li>
-            <li>اگر اینترنت قطع شود، ثبت‌ها در صف می‌مانند و پس از اتصال خودکار ارسال می‌شوند.</li>
-            <li>هر فروش و خرید خودکار در تب «درآمد و هزینه» ثبت می‌شود؛ نسیه با برچسب «نسیه».</li>
-            <li>در «طرف حساب‌ها» روی نام هر شخص بزنید تا پرونده و دکمهٔ تسویهٔ او باز شود.</li>
-            <li>پیش‌نویس «فروش سریع» تا ثبت نهایی روی همین دستگاه می‌ماند.</li>
+            <li><b>پیش‌فاکتور</b> بدون تغییر در انبار ذخیره می‌شود و با یک کلیک به فاکتور فروش تبدیل می‌شود.</li>
+            <li>در فاکتورها می‌توانید <b>فیش ۸۰mm</b> چاپ کنید یا مستقیم در <b>واتساپ</b> بفرستید.</li>
+            <li>بارکدخوان USB یا دوربین موبایل در فاکتور، فروش سریع و کالاها فعال است.</li>
+            <li>روی هر کالا آیکون <b>کاردکس</b> تاریخچه ورود و خروجش را نشان می‌دهد.</li>
+            <li>در بخش <b>همکاران</b> برای صندوقدار دسترسی جدا بسازید تا قیمت خرید و سود را نبیند.</li>
           </ul>
           <div class="cluster" style="margin-top:var(--sp-4)">
-            <span class="chip">نسخه ۲.۰ بتا</span>
-          </div>
-          <p class="small muted" style="margin-top:var(--sp-2)">حساب‌یار ۲.۰ بتا — طراحی تازه، موبایل‌اول و کاملاً واکنش‌گرا.</p>`,
+            <span class="chip" data-tone="blue">نسخه ۲.۲ حرفه‌ای</span>
+          </div>`,
         })}
       </div>`;
   },
 
   mount(root, ctx) {
+    const loadStaff = async () => {
+      const box = $('#staff-list', root);
+      if (!box) return;
+      try {
+        const res = await api.staffList();
+        const list = res.staff || [];
+        if (!list.length) {
+          box.innerHTML = '<div class="small muted">هنوز همکاری اضافه نکرده‌اید. می‌توانید برای صندوقدار یا انباردار حساب جداگانه با دسترسی محدود بسازید.</div>';
+          return;
+        }
+        box.innerHTML = table([
+          { key: 'name', label: 'نام' },
+          { key: 'user', label: 'نام کاربری' },
+          { key: 'role', label: 'نقش' },
+          { key: 'status', label: 'وضعیت' },
+          { key: 'actions', label: '' },
+        ], list.map((m) => ({
+          name: `<b>${esc(m.name)}</b>`,
+          user: `<span class="ltr">@${esc(m.username)}</span>`,
+          role: chip(STAFF_ROLE_LABELS[m.role] || m.role, m.role === 'manager' ? 'blue' : 'orange'),
+          status: chip(m.active ? 'فعال' : 'غیرفعال', m.active ? 'green' : 'red'),
+          actions: rowActions([
+            { icon: icon('power'), title: m.active ? 'غیرفعال کردن' : 'فعال کردن', attrs: `data-stf-toggle="${m.id}" data-stf-active="${m.active ? 1 : 0}"` },
+            { icon: icon('trash'), title: 'حذف همکار', attrs: `data-stf-del="${m.id}"`, danger: true },
+          ]),
+        })));
+      } catch (err) {
+        box.innerHTML = `<div class="small muted">${esc(err.message || 'دریافت لیست همکاران ممکن نشد.')}</div>`;
+      }
+    };
+    if (canActor(ctx.store.actor, 'manageStaff')) void loadStaff();
+
     root.addEventListener('click', async (e) => {
+      if (e.target.closest('#add-staff')) { openNewStaffDrawer(loadStaff); return; }
+      const tog = e.target.closest('[data-stf-toggle]');
+      if (tog) {
+        try {
+          await api.staffUpdate(tog.dataset.stfToggle, { active: tog.dataset.stfActive !== '1' });
+          toast('وضعیت همکار به‌روز شد', 'green');
+          void loadStaff();
+        } catch (err) { toast(err.message, 'red'); }
+        return;
+      }
+      const delStf = e.target.closest('[data-stf-del]');
+      if (delStf && await confirmDialog({ title: 'حذف همکار؟', message: 'این همکار دیگر نمی‌تواند وارد پنل شود.' })) {
+        try {
+          await api.staffDelete(delStf.dataset.stfDel);
+          toast('همکار حذف شد');
+          void loadStaff();
+        } catch (err) { toast(err.message, 'red'); }
+        return;
+      }
+
+      if (e.target.closest('#close-fiscal')) { openFiscalCloseDrawer(ctx); return; }
+
       if (e.target.closest('#save-settings')) {
         const form = $('#settings-form', root);
         const values = {};

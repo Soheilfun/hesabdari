@@ -1012,6 +1012,17 @@ select.xl-input { padding-inline-end: 10px; appearance: auto; -webkit-appearance
   font-size: .88rem; line-height: 1.75; border: 1px solid color-mix(in srgb, var(--brand) 20%, transparent);
 }
 
+/* اسکنر بارکد با دوربین */
+.bc-stage {
+  position: relative; width: 100%; aspect-ratio: 4 / 3; border-radius: var(--r-lg);
+  overflow: hidden; background: #0B0F1A;
+}
+.bc-stage video { width: 100%; height: 100%; object-fit: cover; display: block; }
+.bc-frame {
+  position: absolute; inset: 22% 12%; border: 2px solid rgba(92,124,255,.95);
+  border-radius: 14px; box-shadow: 0 0 0 999px rgba(0,0,0,.38); pointer-events: none;
+}
+
 /* ================================= چاپ ================================= */
 #print-area { display: none; }
 
@@ -1026,4 +1037,17 @@ select.xl-input { padding-inline-end: 10px; appearance: auto; -webkit-appearance
   .print-doc .pf { margin-top: 18px; font-size: 11px; color: #333; display: flex; justify-content: space-between; }
   .print-doc .psum td { border: 0; padding: 3px 8px; }
   .print-doc .psum tr.grand td { border-top: 1.5px solid #000; font-weight: 800; font-size: 13px; }
+
+  /* فیش حرارتی ۸۰ میلی‌متری (پرینتر صندوق) */
+  .print-receipt-80 {
+    width: 74mm; margin: 0 auto; font-size: 11px; line-height: 1.55; color: #000;
+  }
+  .print-receipt-80 .rh { text-align: center; border-bottom: 1px dashed #000; padding-bottom: 6px; margin-bottom: 6px; }
+  .print-receipt-80 .rh h3 { margin: 0; font-size: 14px; }
+  .print-receipt-80 .rmeta { font-size: 10px; display: flex; justify-content: space-between; margin: 2px 0; }
+  .print-receipt-80 table { width: 100%; border-collapse: collapse; margin: 6px 0; border-top: 1px dashed #000; border-bottom: 1px dashed #000; }
+  .print-receipt-80 th, .print-receipt-80 td { padding: 3px 2px; font-size: 10.5px; text-align: start; }
+  .print-receipt-80 .rsum { display: flex; justify-content: space-between; margin: 2px 0; font-size: 11px; }
+  .print-receipt-80 .rsum.grand { font-weight: 900; font-size: 13px; border-top: 1px solid #000; padding-top: 4px; margin-top: 4px; }
+  .print-receipt-80 .rf { text-align: center; margin-top: 8px; padding-top: 6px; border-top: 1px dashed #000; font-size: 10px; }
 }

@@ -7,15 +7,23 @@ import {
   accountBalance,
   accountSummary,
   breakdownByCategory,
+  canActor,
   contactBalance,
+  distributeShippingCost,
   formatCardNumber,
+  formatWhatsappUrl,
+  installmentStatusOf,
   invoiceBalance,
+  invoiceShareText,
+  invoiceStatus,
   invoiceTotal,
   isLedgerExpense,
   monthExpense,
   monthIncome,
   monthSalesProfit,
   payable,
+  productKardex,
+  productPriceForTier,
   receivable,
   tsToLocalIso,
 } from '../public/js/core.js';
@@ -776,4 +784,189 @@ test('Multi-tenant isolation, feature gating, plan limits, admin panel & tenant 
     env,
   });
   assert.equal(delB.status, 200);
+});
+
+/* ========================== ۶. تست‌های نسخه ۲.۲ (امکانات ۱ تا ۱۰) ========================== */
+
+test('Proforma, multi-tier pricing, shipping cost distribution, kardex, installments & WhatsApp helpers', () => {
+  // ۱) پیش‌فاکتور روی طلب و سود اثر نمی‌گذارد
+  const proforma = { id: 'pf1', no: '1005', kind: 'پیش‌فاکتور', date: '2026-08-05', contactId: 'c1', items: [{ productId: 'p1', desc: 'دریل', qty: 2, price: 1000, cost: 600 }] };
+  assert.equal(invoiceStatus(proforma, []).key, 'proforma');
+  const st = {
+    settings: { shop: 'ابزار رضایی', phone: '09121112222' },
+    accounts: [{ id: 'a1', name: 'کارت ملی', cardNo: '6037-9918-1111-2222' }],
+    contacts: [{ id: 'c1', name: 'مشتری تست', phone: '09123456789' }],
+    products: [{ id: 'p1', name: 'دریل', buy: 600, sell: 1000, sellWholesale: 850, sellPartner: 780, stock: 7 }],
+    invoices: [
+      proforma,
+      { id: 'i_buy', no: '1001', kind: 'خرید', date: '2026-08-01', items: [{ productId: 'p1', desc: 'دریل', qty: 10, price: 600 }] },
+      { id: 'i_sell', no: '1002', kind: 'فروش', date: '2026-08-03', contactId: 'c1', items: [{ productId: 'p1', desc: 'دریل', qty: 4, price: 1000, cost: 600 }] },
+    ],
+    txns: [],
+    adjusts: [{ id: 'adj1', productId: 'p1', date: '2026-08-04', reason: 'انبارگردانی', delta: 1, unitCost: 600 }],
+  };
+  assert.equal(receivable(st), 4000); // فقط i_sell، نه proforma!
+  assert.equal(monthSalesProfit(st, '1405-05'), 1600);
+
+  // ۲) چندنرخی کالا (تک / عمده / همکار)
+  assert.equal(productPriceForTier(st.products[0], 'retail'), 1000);
+  assert.equal(productPriceForTier(st.products[0], 'wholesale'), 850);
+  assert.equal(productPriceForTier(st.products[0], 'partner'), 780);
+
+  // ۳) سرشکن کرایه حمل روی قیمت تمام‌شده خرید
+  const dist = distributeShippingCost([
+    { desc: 'کالا الف', qty: 2, price: 1000 }, // ارزش ۲۰۰۰ (۱/۳)
+    { desc: 'کالا ب', qty: 4, price: 1000 },   // ارزش ۴۰۰۰ (۲/۳)
+  ], 600);
+  assert.equal(dist[0].shippingShare, 200);
+  assert.equal(dist[0].landedUnitCost, 1100);
+  assert.equal(dist[1].shippingShare, 400);
+  assert.equal(dist[1].landedUnitCost, 1100);
+
+  // ۴) کاردکس کالا (خرید ۱۰، فروش ۴، تعدیل +۱ = مانده ۷)
+  const k = productKardex(st, 'p1');
+  assert.equal(k.totalIn, 11);
+  assert.equal(k.totalOut, 4);
+  assert.equal(k.totalProfit, 1600);
+  assert.equal(k.moves[0].balance, 7);
+
+  // ۵) اقساط و واتساپ
+  assert.equal(installmentStatusOf({ status: 'در انتظار', due: '2020-01-01' }, '2026-08-05').key, 'overdue');
+  assert.equal(installmentStatusOf({ status: 'پرداخت شده', due: '2020-01-01' }, '2026-08-05').key, 'paid');
+  const wa = formatWhatsappUrl('09123456789', invoiceShareText(st, st.invoices[2]));
+  assert.ok(wa.startsWith('https://wa.me/989123456789?text='));
+
+  // ۶) دسترسی نقش‌ها
+  assert.equal(canActor({ kind: 'staff', role: 'cashier' }, 'seeCost'), false);
+  assert.equal(canActor({ kind: 'staff', role: 'cashier' }, 'sell'), true);
+  assert.equal(canActor({ kind: 'owner', role: 'owner' }, 'seeCost'), true);
+});
+
+test('Staff RBAC (cashier login & server-side restrictions) and ZarinPal online payment flow', async () => {
+  const DB = createD1Mock(SCHEMA_SQL);
+  const env = {
+    DB,
+    ADMIN_PASSWORD: 'admin-pass',
+    AUTH_SECRET: 'super-secret-key-123456',
+    ZARINPAL_MERCHANT_ID: '00000000-0000-0000-0000-000000000000',
+    PAYMENT_SANDBOX: 'true',
+  };
+
+  // ساخت یک مستأجر آزمایشی توسط ادمین
+  const admTok = (await (await onRequest({
+    request: makeReq('admin/login', { method: 'POST', body: { password: 'admin-pass' } }),
+    env,
+  })).json()).token;
+
+  const tenantRes = await onRequest({
+    request: makeReq('admin/tenants', {
+      method: 'POST',
+      token: admTok,
+      body: { name: 'سارا', shopName: 'فروشگاه سارا', username: 'sara_shop', password: 'ownerPass1', plan: 'trial', durationDays: 7 },
+    }),
+    env,
+  });
+  assert.equal(tenantRes.status, 201);
+  const { tenant } = await tenantRes.json();
+
+  const ownerTok = (await (await onRequest({
+    request: makeReq('auth/login', { method: 'POST', body: { username: 'sara_shop', password: 'ownerPass1' } }),
+    env,
+  })).json()).token;
+
+  // ۱) ساخت صندوقدار توسط مالک
+  const stRes = await onRequest({
+    request: makeReq('staff', {
+      method: 'POST',
+      token: ownerTok,
+      body: { name: 'علی صندوقدار', username: 'ali_cashier', password: 'cashierPass1', role: 'cashier' },
+    }),
+    env,
+  });
+  assert.equal(stRes.status, 201);
+
+  // ورود صندوقدار به همان پنل فروشگاه سارا
+  const cLogin = await onRequest({
+    request: makeReq('auth/login', { method: 'POST', body: { username: 'ali_cashier', password: 'cashierPass1' } }),
+    env,
+  });
+  assert.equal(cLogin.status, 200);
+  const cData = await cLogin.json();
+  assert.equal(cData.actor.kind, 'staff');
+  assert.equal(cData.actor.role, 'cashier');
+  assert.equal(cData.tenant.id, tenant.id);
+
+  // صندوقدار نباید بتواند تنظیمات بنویسد یا داده‌ها را پاک کند یا همکار بسازد
+  const now = Date.now();
+  await onRequest({
+    request: makeReq('sync', {
+      method: 'POST',
+      token: cData.token,
+      body: {
+        since: 0,
+        ops: [
+          { id: 'settings', type: 'settings', data: { shop: 'تغییر غیرمجاز' }, updatedAt: now + 5000 },
+          { id: 'inv_c1', type: 'invoice', data: { no: '1001', kind: 'فروش', items: [] }, updatedAt: now },
+        ],
+      },
+    }),
+    env,
+  });
+  const stState = await (await onRequest({ request: makeReq('state?since=0', { token: ownerTok }), env })).json();
+  assert.equal(stState.records.find((r) => r.id === 'settings').data.shop, 'فروشگاه سارا'); // تغییر غیرمجاز رد شد!
+  assert.ok(stState.records.find((r) => r.id === 'inv_c1')); // ثبت فاکتور فروش مجاز بود!
+
+  const resetDenied = await onRequest({
+    request: makeReq('reset', { method: 'POST', token: cData.token, body: { confirm: 'DELETE' } }),
+    env,
+  });
+  assert.equal(resetDenied.status, 403);
+
+  // ۲) پرداخت آنلاین زرین‌پال (شروع + کال‌بک + ارتقای خودکار پلن به VIP سالانه)
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    const u = String(url);
+    if (u.includes('/payment/request.json')) {
+      return new Response(JSON.stringify({ data: { code: 100, authority: 'A00000000000000000000000000000123456' } }), { status: 200 });
+    }
+    if (u.includes('/payment/verify.json')) {
+      return new Response(JSON.stringify({ data: { code: 100, ref_id: 987654321, card_pan: '603799******1234' } }), { status: 200 });
+    }
+    throw new Error(`Unexpected fetch: ${u}`);
+  };
+
+  try {
+    const startRes = await onRequest({
+      request: makeReq('payment/start', {
+        method: 'POST',
+        token: ownerTok,
+        body: { plan: 'vip', period: 'yearly' },
+      }),
+      env,
+    });
+    assert.equal(startRes.status, 200);
+    const started = await startRes.json();
+    assert.ok(started.payUrl.includes('sandbox.zarinpal.com/pg/StartPay/A000'));
+
+    const cbRes = await onRequest({
+      request: new Request(`https://hesabyar.test/api/payment/callback?pid=${started.paymentId}&Authority=A00000000000000000000000000000123456&Status=OK`),
+      env,
+    });
+    assert.equal(cbRes.status, 200);
+    const html = await cbRes.text();
+    assert.ok(html.includes('987654321'));
+
+    // بررسی اینکه پلن کاربر خودکار به VIP و بیش از ۳۶۵ روز ارتقا یافته باشد
+    const sess = await (await onRequest({ request: makeReq('auth/session', { token: ownerTok }), env })).json();
+    assert.equal(sess.tenant.plan, 'vip');
+    assert.ok(sess.tenant.daysLeft >= 365);
+
+    // بررسی ثبت درآمد آنلاین در پنل مدیریت
+    const ov = await (await onRequest({ request: makeReq('admin/overview', { token: admTok }), env })).json();
+    assert.equal(ov.payments.length, 1);
+    assert.equal(ov.payments[0].status, 'paid');
+    assert.equal(ov.stats.paidRevenue, 5_490_000);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
 });

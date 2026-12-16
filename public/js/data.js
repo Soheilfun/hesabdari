@@ -13,6 +13,7 @@ import { uid } from './core.js';
 const LS = {
   token: 'hesabyar.token',
   tenant: 'hesabyar.tenant.v2',
+  actor: 'hesabyar.actor.v2',
   cache: 'hesabyar.cache.v2',
   outbox: 'hesabyar.outbox.v2',
   cursor: 'hesabyar.cursor.v2',
@@ -32,6 +33,8 @@ export const COLLECTIONS = {
   budget: 'budgets',
   doc: 'docs',
   order: 'orders',
+  adjust: 'adjusts',
+  installment: 'installments',
 };
 
 export const DEFAULT_SETTINGS = {
@@ -54,6 +57,7 @@ const emptyState = () => ({
   settings: { ...DEFAULT_SETTINGS },
   accounts: [], contacts: [], products: [], invoices: [],
   txns: [], cheques: [], budgets: [], docs: [], orders: [],
+  adjusts: [], installments: [],
 });
 
 const readJson = (key, fallback) => {
@@ -182,6 +186,12 @@ export const api = {
   session: () => request('auth/session'),
   plans: () => request('plans'),
   requestPanel: (body) => request('request-panel', { method: 'POST', body }),
+  paymentStatus: () => request('payment/status'),
+  paymentStart: (body) => request('payment/start', { method: 'POST', body }),
+  staffList: () => request('staff'),
+  staffCreate: (body) => request('staff', { method: 'POST', body }),
+  staffUpdate: (id, body) => request(`staff/${encodeURIComponent(id)}`, { method: 'PUT', body }),
+  staffDelete: (id) => request(`staff/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   pull: (since) => request(`state?since=${since || 0}`),
   sync: (since, ops) => request('sync', { method: 'POST', body: { since: since || 0, ops } }),
   exportAll: () => request('export'),
@@ -202,6 +212,7 @@ class Store extends EventTarget {
     super();
     this.state = emptyState();
     this.tenant = readJson(LS.tenant, null);
+    this.actor = readJson(LS.actor, null);
     this.outbox = readJson(LS.outbox, []);
     this.cursor = Number(localStorage.getItem(LS.cursor) || 0);
     this.status = { online: typeof navigator === 'undefined' ? true : navigator.onLine, syncing: false, lastSync: 0, error: '', pending: this.outbox.length };
@@ -277,13 +288,20 @@ class Store extends EventTarget {
     else { try { localStorage.removeItem(LS.tenant); } catch { /* بی‌اهمیت */ } }
   }
 
+  setActor(actor) {
+    this.actor = actor || null;
+    if (this.actor) writeJson(LS.actor, this.actor);
+    else { try { localStorage.removeItem(LS.actor); } catch { /* بی‌اهمیت */ } }
+  }
+
   clearLocal() {
-    [LS.cache, LS.outbox, LS.cursor, LS.tenant].forEach((k) => {
+    [LS.cache, LS.outbox, LS.cursor, LS.tenant, LS.actor].forEach((k) => {
       try { localStorage.removeItem(k); } catch { /* بی‌اهمیت */ }
     });
     void idbClear();
     this.state = emptyState();
     this.tenant = null;
+    this.actor = null;
     this.outbox = [];
     this.cursor = 0;
     this.setStatus({ lastSync: 0, error: '' });

@@ -1,9 +1,9 @@
 /* Service worker — پوسته برنامه آفلاین کار می‌کند؛ درخواست‌های API و دامنه‌های خارجی کش/رهگیری نمی‌شوند. */
-const CACHE = 'hesabyar-shell-v2-6';
+const CACHE = 'hesabyar-shell-v2-7';
 const SHELL = [
   '/', '/index.html', '/app.html', '/admin.html', '/manifest.webmanifest',
   '/assets/app.css', '/assets/landing.css', '/assets/hero.jpg', '/assets/logo.svg',
-  '/js/landing.js', '/js/admin.js',
+  '/js/landing.js', '/js/admin.js', '/js/barcode.js',
   '/js/app.js', '/js/core.js', '/js/data.js', '/js/ui.js',
   '/js/notify.js', '/js/xlsx.js',
   '/js/views-sales.js', '/js/views-finance.js',

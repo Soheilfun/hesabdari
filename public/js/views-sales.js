@@ -3,11 +3,13 @@
  */
 
 import {
-  CHEQUE_KINDS, INVOICE_KINDS, PAY_METHODS, SALES_SIGN, UNITS,
-  accountBalance, cashTotal, chequesDueSoon, currentMonthKey, esc, faNum, invoiceBalance, invoicePaid,
-  invoiceProfit, invoiceStatus, invoiceSubtotal, invoiceTax, invoiceTotal, isoPlusDays,
-  isoToJalali, jalaliLong, lowStock, money, moneyShort, monthExpense,
-  monthIncome, monthKeyLabel, monthSalesProfit, num, payable, receivable,
+  CHEQUE_KINDS, INVOICE_KINDS, PAY_METHODS, PRICE_TIERS, SALES_SIGN, UNITS,
+  accountBalance, canActor, cashTotal, chequesDueSoon, currentMonthKey,
+  distributeShippingCost, esc, faNum, formatWhatsappUrl, invoiceBalance,
+  invoicePaid, invoiceProfit, invoiceShareText, invoiceStatus, invoiceSubtotal,
+  invoiceTax, invoiceTotal, isoPlusDays, isoToJalali, jalaliLong, lowStock,
+  money, moneyShort, monthExpense, monthIncome, monthKeyLabel, monthSalesProfit,
+  num, payable, productKardex, productPriceForTier, receivable,
   enDigits, normText, roundTo, stockValue, todayIso, toman,
   CAT_PURCHASE, CAT_PURCHASE_RETURN, CAT_SALE, CAT_SALE_RETURN,
   dayExpense, dayIncome, daySales, debounce, jalaliToIso, monthDays, sum,
@@ -17,6 +19,7 @@ import {
   number as numberField, openDrawer, rowActions, select, stat, table, tabs, text, textarea, toast,
 } from './ui.js';
 import { buildXlsx, parseXlsx } from './xlsx.js';
+import { bindHardwareScanner, findProductByCode, openBarcodeScanner } from './barcode.js';
 
 export const contactOptions = (state) => state.contacts.map((c) => ({ v: c.id, t: c.name }));
 export const accountOptions = (state) => state.accounts.map((a) => ({ v: a.id, t: a.name }));
@@ -46,11 +49,16 @@ export const dashboard = {
     const soon = chequesDueSoon(state, 7);
     const overdue = state.invoices.filter((i) => i.kind === 'فروش' && invoiceStatus(i, state.txns).key === 'overdue');
 
+    const seeCost = canActor(ctx.store.actor, 'seeCost');
+    const overdueInst = (state.installments || []).filter((q) => q.status !== 'پرداخت شده' && q.due && q.due < today);
+
     const alerts = [
       low.length ? banner(`<b>${faNum(low.length)} کالا</b> به حداقل موجودی رسیده است.`, 'orange', icon('alert'),
         '<button class="btn btn-sm" data-go="products">دیدن کالاها</button>') : '',
       soon.length ? banner(`<b>${faNum(soon.length)} چک</b> تا ۷ روز آینده سررسید می‌شود.`, 'red', icon('cheque'),
         '<button class="btn btn-sm" data-go="cheques">دیدن چک‌ها</button>') : '',
+      overdueInst.length ? banner(`<b>${faNum(overdueInst.length)} قسط</b> معوق شده است.`, 'red', icon('calendar'),
+        '<button class="btn btn-sm" data-go="installments">پیگیری اقساط</button>') : '',
       overdue.length ? banner(`<b>${faNum(overdue.length)} فاکتور فروش</b> معوق شده است.`, 'blue', icon('invoice'),
         '<button class="btn btn-sm" data-go="invoices">پیگیری</button>') : '',
     ].filter(Boolean).join('');
@@ -109,11 +117,11 @@ export const dashboard = {
             ${stat({ label: 'مبلغ فروش امروز', value: money(sales.total), unit: 'تومان', tone: 'green', icon: icon('invoice') })}
             ${stat({ label: 'تعداد فاکتور امروز', value: faNum(sales.count), hint: sales.returns ? `${faNum(sales.returns)} مرجوعی امروز` : `${faNum(sales.units)} قلم کالا` })}
             ${stat({ label: 'وصولی نقدی امروز', value: money(sales.cash), unit: 'تومان', tone: 'blue', icon: icon('wallet') })}
-            ${stat({ label: 'سود امروز', value: money(sales.profit), unit: 'تومان', tone: 'orange', icon: icon('report') })}
+            ${seeCost ? stat({ label: 'سود امروز', value: money(sales.profit), unit: 'تومان', tone: 'orange', icon: icon('report') }) : stat({ label: 'اقلام فروخته‌شده', value: faNum(sales.units), unit: 'عدد', tone: 'orange', icon: icon('box') })}
           </div>`,
         })}
       </div>
-      <div class="grid cols-4" style="margin:var(--sp-4) 0">
+      ${seeCost ? `<div class="grid cols-4" style="margin:var(--sp-4) 0">
         ${stat({ label: `فروش ${monthKeyLabel(key)}`, value: moneyShort(monthIncome(state, key)), unit: 'تومان', tone: 'green', icon: icon('up') })}
         ${stat({ label: `هزینه ${monthKeyLabel(key)}`, value: moneyShort(monthExpense(state, key)), unit: 'تومان', tone: 'red', icon: icon('down') })}
         ${stat({ label: 'موجودی نقد و بانک', value: moneyShort(cashTotal(state)), unit: 'تومان', tone: 'blue', icon: icon('wallet') })}
@@ -127,7 +135,7 @@ export const dashboard = {
         ${stat({ label: 'طلب از مشتریان', value: moneyShort(receivable(state)), unit: 'تومان' })}
         ${stat({ label: 'بدهی به تأمین‌کنندگان', value: moneyShort(payable(state)), unit: 'تومان' })}
         ${stat({ label: 'ارزش انبار', value: moneyShort(stockValue(state)), unit: 'تومان' })}
-      </div>
+      </div>` : ''}
       <div style="margin-top:var(--sp-4)">
         ${card({
           title: 'آخرین فاکتورها',
@@ -292,106 +300,223 @@ export function recordSaleLedger(store, invoice, { contactId = '', method = 'ا�
   ledgerEntry(store, invoice, { amount: invoiceTotal(invoice), contactId, method, date });
 }
 
+/** افزودن کالای اسکن‌شده (بارکد/SKU) به لیست ردیف‌های فاکتور یا فروش سریع */
+function addScannedProductToForm(form, state, code, { isPurchase = false, tier = 'retail', onUpdated } = {}) {
+  const prod = findProductByCode(state.products, code);
+  if (!prod) {
+    toast(`کالایی با بارکد «${code}» پیدا نشد.`, 'orange');
+    return false;
+  }
+  const rows = $$('[data-item]', form);
+  // اگر همان کالا قبلاً در ردیف‌ها هست، تعدادش را یکی اضافه کن
+  const existing = rows.find((r) => normText($('[name=desc]', r)?.value) === normText(prod.name));
+  if (existing) {
+    const qtyEl = $('[name=qty]', existing);
+    qtyEl.value = String(num(qtyEl.value) + 1);
+  } else {
+    const emptyRow = rows.find((r) => !$('[name=desc]', r)?.value.trim());
+    const target = emptyRow || (() => {
+      $('#items', form).insertAdjacentHTML('beforeend', itemRowHtml());
+      const all = $$('[data-item]', form);
+      return all[all.length - 1];
+    })();
+    $('[name=desc]', target).value = prod.name;
+    $('[name=desc]', target).dataset.productId = prod.id;
+    $('[name=qty]', target).value = '1';
+    $('[name=price]', target).value = String(isPurchase ? num(prod.buy) : productPriceForTier(prod, tier));
+  }
+  toast(`«${prod.name}» اضافه شد`, 'green');
+  onUpdated?.();
+  return true;
+}
+
 function openInvoiceForm(ctx, invoice, options = {}) {
 
   const { state, store } = ctx;
   const settings = state.settings;
   const inv = invoice || {
-    no: nextInvoiceNo(state), kind: 'فروش', date: todayIso(), due: todayIso(),
-    contactId: '', discount: 0, taxRate: 0, openingPaid: 0, items: [{}], note: '',
+    no: nextInvoiceNo(state), kind: options.kind || 'فروش', date: todayIso(), due: todayIso(),
+    contactId: '', priceTier: 'retail', discount: 0, taxRate: 0, shippingCost: 0, openingPaid: 0, items: [{}], note: '',
   };
   const isEdit = !!invoice;
   const restock = !!options.restock;
 
   openDrawer({
-    title: invoice ? `ویرایش فاکتور #${faNum(inv.no)}` : 'فاکتور جدید',
+    title: invoice ? `ویرایش ${inv.kind === 'پیش‌فاکتور' ? 'پیش‌فاکتور' : 'فاکتور'} #${faNum(inv.no)}` : (inv.kind === 'پیش‌فاکتور' ? 'پیش‌فاکتور جدید' : 'فاکتور جدید'),
     wide: true,
-    submitLabel: 'ذخیره فاکتور',
+    submitLabel: inv.kind === 'پیش‌فاکتور' ? 'ذخیره پیش‌فاکتور' : 'ذخیره فاکتور',
     body: `
       <datalist id="product-list">${state.products.map((p) => `<option value="${esc(p.name)}"></option>`).join('')}</datalist>
       ${isEdit ? banner(restock
         ? 'موجودی ردیف‌های قبلی به انبار برگشت می‌خورد و پس از ذخیره، موجودی بر اساس ردیف‌های جدید حساب می‌شود.'
         : 'موجودی کالاها دست‌نخورده می‌ماند و پرداخت‌های ثبت‌شده حفظ می‌شود.', restock ? 'orange' : 'blue', icon('info')) + '<div style="height:var(--sp-3)"></div>' : ''}
       <div class="form-grid">
-        ${select('kind', 'نوع فاکتور', INVOICE_KINDS, inv.kind)}
-        ${text('no', 'شماره فاکتور', inv.no)}
+        ${select('kind', 'نوع سند', INVOICE_KINDS, inv.kind)}
+        ${text('no', 'شماره', inv.no)}
         ${select('contactId', 'طرف حساب', contactOptions(state), inv.contactId, { blank: 'مشتری متفرقه' })}
+        ${select('priceTier', 'سطح قیمت فروش', PRICE_TIERS, inv.priceTier || 'retail')}
         ${dateField('date', 'تاریخ', inv.date)}
-        ${dateField('due', 'مهلت پرداخت', inv.due || inv.date)}
+        ${dateField('due', 'مهلت پرداخت / اعتبار', inv.due || inv.date)}
         ${numberField('taxRate', 'درصد مالیات', inv.taxRate ?? settings.taxRate)}
+        ${numberField('discount', 'تخفیف کل (تومان)', inv.discount || '')}
       </div>
       <div class="form-grid" id="ref-box"></div>
+      <div id="proforma-hint" style="display:none;margin-top:var(--sp-2)">
+        ${banner('پیش‌فاکتور هیچ تغییری در موجودی انبار یا حساب بدهی نمی‌دهد؛ هر زمان مشتری تأیید کرد با یک کلیک به «فاکتور فروش» تبدیل می‌شود.', 'blue', icon('info'))}
+      </div>
 
-      <h4 style="margin:var(--sp-4) 0 var(--sp-2)">ردیف‌های کالا</h4>
+      <div class="cluster" style="margin:var(--sp-4) 0 var(--sp-2)">
+        <h4 style="margin:0">ردیف‌های کالا</h4>
+        <div class="push cluster">
+          <button type="button" class="btn btn-sm" id="scan-inv-item">${icon('barcode', 16)} اسکن بارکد</button>
+          <button type="button" class="btn btn-sm" id="apply-tier">اعمال سطح قیمت روی همه</button>
+        </div>
+      </div>
+      <div class="cluster" style="margin-bottom:var(--sp-3)">
+        <div style="flex:1;min-width:160px">${select('priceTier', 'سطح قیمت', PRICE_TIERS, (draft && draft.priceTier) || 'retail')}</div>
+        <button type="button" class="btn btn-sm" id="q-scan-item" style="align-self:flex-end">${icon('barcode', 16)} اسکن بارکد</button>
+      </div>
       <div class="line-head">
         <span>کالا</span><span>تعداد</span><span>قیمت واحد</span><span>تخفیف</span><span></span>
       </div>
       <div id="items">${(inv.items?.length ? inv.items : [{}]).map(itemRowHtml).join('')}</div>
       <button type="button" class="btn btn-sm" id="add-item">افزودن ردیف</button>
 
-      <div class="form-grid" style="margin-top:var(--sp-4)">
-        ${numberField('discount', 'تخفیف کل (تومان)', inv.discount || '')}
+      <div class="form-grid" style="margin-top:var(--sp-3)">
         ${textarea('note', 'توضیح', inv.note || '')}
       </div>
 
-      ${isEdit
-        ? banner('پرداخت‌های ثبت‌شده حفظ می‌شوند؛ برای ثبت دریافت یا پرداخت جدید از بخش «طرف حساب‌ها ← تسویه» یا «درآمد و هزینه» استفاده کنید.', 'blue', icon('info'))
-        : `<h4 style="margin:var(--sp-4) 0 var(--sp-2)">پرداخت</h4>
-          <div class="form-grid">
-            ${select('payMethod', 'روش پرداخت', PAY_METHODS, 'نقد')}
-            ${numberField('payAmount', 'مبلغ پرداختی (تومان)', '')}
-          </div>
-          <div class="form-grid" id="pay-extra"></div>`}
+      <div id="pay-section">
+        ${isEdit
+          ? banner('پرداخت‌های ثبت‌شده حفظ می‌شوند؛ برای ثبت دریافت یا پرداخت جدید از بخش «طرف حساب‌ها ← تسویه» یا «درآمد و هزینه» استفاده کنید.', 'blue', icon('info'))
+          : `<h4 style="margin:var(--sp-4) 0 var(--sp-2)">پرداخت</h4>
+            <div class="form-grid">
+              ${select('payMethod', 'روش پرداخت', PAY_METHODS, 'نقد')}
+              ${numberField('payAmount', 'مبلغ پرداختی (تومان)', '')}
+            </div>
+            <div class="form-grid" id="pay-extra"></div>`}
+      </div>
 
       <div id="purchase-box" class="totals" style="margin-top:var(--sp-3);display:none">
         <label class="check"><input type="checkbox" name="addToProducts"${settings.addNewFromPurchase ? ' checked' : ''} />
           <span>کالاهای این فاکتور به لیست محصولات اضافه/به‌روز شوند</span></label>
         <div class="form-grid">
-          ${numberField('markup', 'درصد سود برای قیمت فروش', settings.buyMarkup, { hint: 'قیمت فروش = قیمت خرید + این درصد' })}
+          ${numberField('markup', 'درصد سود برای قیمت فروش', settings.buyMarkup, { hint: 'قیمت فروش = بهای تمام‌شده + این درصد' })}
+          ${numberField('shippingCost', 'کرایه حمل / هزینه جانبی خرید (تومان)', inv.shippingCost || '', { hint: 'به‌نسبت مبلغ روی قیمت تمام‌شده کالاها سرشکن می‌شود' })}
         </div>
+        <label class="check"><input type="checkbox" name="logShippingExpense" checked />
+          <span>کرایه حمل جداگانه به عنوان هزینه «حمل و نقل» در دفتر ثبت شود</span></label>
+        <div id="landed-preview" class="tiny muted"></div>
       </div>
 
       <div class="totals" id="totals" style="margin-top:var(--sp-4)"></div>`,
 
     onMount(form) {
       const kindEl = $('[name=kind]', form);
+      const tierEl = $('[name=priceTier]', form);
+      const contactEl = $('[name=contactId]', form);
       const purchaseBox = $('#purchase-box', form);
+      const paySection = $('#pay-section', form);
+      const proformaHint = $('#proforma-hint', form);
       const refBox = $('#ref-box', form);
 
       const recalc = () => {
+        const isProforma = kindEl.value === 'پیش‌فاکتور';
+        const isPurchase = kindEl.value === 'خرید';
+        const items = readItems(form, state);
         const draft = {
-          items: readItems(form, state),
+          items,
           discount: num($('[name=discount]', form).value),
           taxRate: num($('[name=taxRate]', form).value),
         };
         const subtotal = invoiceSubtotal(draft);
         const tax = invoiceTax(draft);
         const total = invoiceTotal(draft);
+        const shipping = isPurchase ? num($('[name=shippingCost]', form)?.value) : 0;
         const paid = isEdit ? invoicePaid(inv, state.txns) : num($('[name=payAmount]', form)?.value);
+
         $('#totals', form).innerHTML = `
           <div class="line"><span>جمع ردیف‌ها</span><b class="nums">${toman(subtotal)}</b></div>
           <div class="line"><span>تخفیف کل</span><b class="nums">${toman(draft.discount)}</b></div>
           <div class="line"><span>مالیات</span><b class="nums">${toman(tax)}</b></div>
+          ${shipping > 0 ? `<div class="line"><span>کرایه حمل (سرشکن روی قیمت تمام‌شده)</span><b class="nums">${toman(shipping)}</b></div>` : ''}
           <div class="line grand"><span>قابل پرداخت</span><b class="nums">${toman(total)}</b></div>
-          <div class="line"><span>مانده پس از پرداخت</span><b class="nums">${toman(Math.max(0, total - paid))}</b></div>`;
-        purchaseBox.style.display = kindEl.value === 'خرید' ? '' : 'none';
+          ${isProforma ? '' : `<div class="line"><span>مانده پس از پرداخت</span><b class="nums">${toman(Math.max(0, total - paid))}</b></div>`}`;
+
+        purchaseBox.style.display = isPurchase ? '' : 'none';
+        if (paySection) paySection.style.display = isProforma ? 'none' : '';
+        if (proformaHint) proformaHint.style.display = isProforma ? '' : 'none';
+
+        const landedBox = $('#landed-preview', form);
+        if (landedBox) {
+          if (isPurchase && shipping > 0 && items.length) {
+            const dist = distributeShippingCost(items, shipping);
+            landedBox.innerHTML = 'بهای تمام‌شده هر واحد پس از کرایه: ' + dist.map((d) =>
+              `<b>${esc(d.desc)}</b>: ${money(d.landedUnitCost)} ت`,
+            ).join(' · ');
+          } else {
+            landedBox.innerHTML = '';
+          }
+        }
       };
 
-      // پر‌کردن خودکار قیمت با انتخاب کالا
+      // با انتخاب مشتری، سطح قیمت پیش‌فرض همان مشتری (تک/عمده/همکار) انتخاب شود
+      contactEl?.addEventListener('change', () => {
+        const c = state.contacts.find((x) => x.id === contactEl.value);
+        if (c?.priceTier && tierEl) tierEl.value = c.priceTier;
+      });
+
+      // پر‌کردن خودکار قیمت با انتخاب کالا (بر اساس سطح قیمت)
       form.addEventListener('input', (e) => {
         if (e.target.name === 'desc') {
-          const product = state.products.find((p) => p.name === e.target.value.trim());
+          const product = state.products.find((p) => p.name === e.target.value.trim())
+            || findProductByCode(state.products, e.target.value.trim());
           if (product) {
             const row = e.target.closest('[data-item]');
+            if (e.target.value.trim() !== product.name) e.target.value = product.name;
             const priceEl = $('[name=price]', row);
             if (!num(priceEl.value)) {
-              priceEl.value = kindEl.value === 'خرید' ? num(product.buy) : num(product.sell);
+              priceEl.value = kindEl.value === 'خرید' ? num(product.buy) : productPriceForTier(product, tierEl?.value || 'retail');
             }
           }
         }
         recalc();
       });
       form.addEventListener('change', recalc);
+
+      $('#apply-tier', form)?.addEventListener('click', () => {
+        const tier = tierEl?.value || 'retail';
+        let updated = 0;
+        $$('[data-item]', form).forEach((row) => {
+          const desc = $('[name=desc]', row)?.value.trim();
+          const prod = state.products.find((p) => normText(p.name) === normText(desc));
+          if (prod) {
+            $('[name=price]', row).value = String(kindEl.value === 'خرید' ? num(prod.buy) : productPriceForTier(prod, tier));
+            updated += 1;
+          }
+        });
+        recalc();
+        if (updated) toast(`قیمت ${faNum(updated)} ردیف به‌روز شد`, 'green');
+      });
+
+      $('#scan-inv-item', form)?.addEventListener('click', () => {
+        openBarcodeScanner({
+          title: 'اسکن بارکد برای افزودن به فاکتور',
+          onScan: (code) => addScannedProductToForm(form, state, code, {
+            isPurchase: kindEl.value === 'خرید',
+            tier: tierEl?.value || 'retail',
+            onUpdated: recalc,
+          }),
+        });
+      });
+
+      bindHardwareScanner(form, (code) => {
+        addScannedProductToForm(form, state, code, {
+          isPurchase: kindEl.value === 'خرید',
+          tier: tierEl?.value || 'retail',
+          onUpdated: recalc,
+        });
+      });
 
       const renderPay = bindPayPanel(form, state, recalc);
       void renderPay;
@@ -450,7 +575,6 @@ function openInvoiceForm(ctx, invoice, options = {}) {
       renderRef();
 
       $('#add-item', form).addEventListener('click', () => {
-
         $('#items', form).insertAdjacentHTML('beforeend', itemRowHtml());
         const rows = $$('[data-item]', form);
         $('[name=desc]', rows[rows.length - 1]).focus();
@@ -469,16 +593,25 @@ function openInvoiceForm(ctx, invoice, options = {}) {
     },
 
     onSubmit(values, { form }) {
-      const items = readItems(form, state, isEdit ? (invoice.items || []) : []);
+      let items = readItems(form, state, isEdit ? (invoice.items || []) : []);
       if (!items.length) { toast('حداقل یک ردیف کالا لازم است.', 'red'); return false; }
 
+      const isProforma = values.kind === 'پیش‌فاکتور';
       const isPurchase = values.kind === 'خرید';
       const markup = num(values.markup) || settings.buyMarkup;
+      const shippingCost = isPurchase ? num(values.shippingCost) : 0;
       const method = values.payMethod || 'نقد';
+
+      if (isPurchase && shippingCost > 0) {
+        items = distributeShippingCost(items, shippingCost).map((it) => ({
+          ...it,
+          cost: it.landedUnitCost,
+        }));
+      }
 
       // خریدار می‌تواند از لیست طرف حساب‌ها انتخاب شود یا تازه ساخته شود
       let buyerId = values.contactId || values.creditContactId || '';
-      if (!isEdit && method === 'اعتباری' && !buyerId && !String(values.buyerName || '').trim()) {
+      if (!isEdit && !isProforma && method === 'اعتباری' && !buyerId && !String(values.buyerName || '').trim()) {
         toast('برای پرداخت اعتباری، طرف حساب را از لیست انتخاب کنید یا نام خریدار را بنویسید.', 'red');
         return false;
       }
@@ -494,40 +627,45 @@ function openInvoiceForm(ctx, invoice, options = {}) {
           }).id;
         }
 
-        // اگر کاربر در آغاز ویرایش «بله» را زده باشد، اثر ردیف‌های قبلی روی انبار برگشت می‌خورد
-        if (isEdit && restock) applyStockChange(store, state, invoice.kind, invoice.items || [], -1);
+        // پیش‌فاکتور هیچ تغییری در انبار و حساب مالی نمی‌دهد
+        if (!isProforma) {
+          if (isEdit && restock) applyStockChange(store, state, invoice.kind, invoice.items || [], -1);
 
-        // افزودن/به‌روزرسانی کالاها از فاکتور خرید
-        if (isPurchase && values.addToProducts && (!isEdit || restock)) {
-          items.forEach((it) => {
-            const existing = findProduct(state, it);
-            if (existing) {
-              store.put('product', {
-                ...existing,
-                buy: it.price || num(existing.buy),
-                sell: num(existing.sell) || roundTo(it.price * (1 + markup / 100)),
-                stock: num(existing.stock) + it.qty,
-              });
-            } else {
-              store.put('product', {
-                name: it.desc, sku: nextSku(state.products), unit: UNITS[0], loc: '',
-                buy: it.price, sell: roundTo(it.price * (1 + markup / 100)), stock: it.qty, min: 1,
-              });
-            }
-          });
-        } else if (!isEdit || restock) {
-          // موجودی بر اساس نوع فاکتور کم یا زیاد می‌شود
-          missing = applyStockChange(store, state, values.kind, items, 1);
+          if (isPurchase && values.addToProducts && (!isEdit || restock)) {
+            items.forEach((it) => {
+              const unitCost = num(it.landedUnitCost) || num(it.price);
+              const existing = findProduct(state, it);
+              if (existing) {
+                store.put('product', {
+                  ...existing,
+                  buy: unitCost || num(existing.buy),
+                  sell: num(existing.sell) || roundTo(unitCost * (1 + markup / 100)),
+                  stock: num(existing.stock) + it.qty,
+                });
+              } else {
+                store.put('product', {
+                  name: it.desc, sku: nextSku(state.products), unit: UNITS[0], loc: '',
+                  buy: unitCost, sell: roundTo(unitCost * (1 + markup / 100)), stock: it.qty, min: 1,
+                });
+              }
+            });
+          } else if (!isEdit || restock) {
+            missing = applyStockChange(store, state, values.kind, items, 1);
+          }
         }
 
         const saved = store.put('invoice', {
           id: inv.id, no: values.no || nextInvoiceNo(state), kind: values.kind,
           date: values.date || todayIso(), due: values.due || values.date,
-          contactId: buyerId, discount: num(values.discount), taxRate: num(values.taxRate),
+          contactId: buyerId, priceTier: values.priceTier || 'retail',
+          discount: num(values.discount), taxRate: num(values.taxRate),
+          shippingCost,
           refKey: values.refKey || inv.refKey || '',
-          // پرداخت‌های قبلی (تراکنش‌های مرتبط) حفظ می‌شود؛ openingPaid فقط برای صدور جدید است
+          convertedInvoiceId: inv.convertedInvoiceId || '',
           openingPaid: isEdit ? num(invoice.openingPaid) : 0, items, note: values.note,
         });
+
+        if (isProforma) return;
 
         const total = invoiceTotal(saved);
         const isExpense = values.kind === 'خرید' || values.kind === 'مرجوعی فروش';
@@ -557,13 +695,24 @@ function openInvoiceForm(ctx, invoice, options = {}) {
             });
           }
 
-          // هر فروش/خرید حتی نسیه، خودکار در دفتر درآمد و هزینه ثبت می‌شود
+          if (isPurchase && shippingCost > 0 && values.logShippingExpense) {
+            store.put('txn', {
+              date: values.date || todayIso(),
+              type: 'هزینه',
+              cat: 'حمل و نقل',
+              amount: shippingCost,
+              accountId: values.payAccountId || state.accounts[0]?.id || '',
+              contactId: buyerId,
+              method: method === 'اعتباری' ? 'نقد' : method,
+              note: `کرایه حمل فاکتور خرید #${saved.no}`,
+            });
+          }
+
           const cashPart = method === 'چک' || method === 'اعتباری' ? 0 : paid;
           ledgerEntry(store, saved, {
             amount: total - cashPart, contactId: buyerId, method, date: values.date || todayIso(),
           });
         } else {
-          // هنگام ویرایش فاکتور، مبلغ ثبت خودکار نسیه (accrual) با جمع جدید هماهنگ می‌شود
           const accruals = state.txns.filter((t) => t.invoiceId === saved.id && t.accrual);
           const alreadyPaid = invoicePaid(saved, state.txns);
           const neededAccrual = Math.max(0, total - alreadyPaid);
@@ -590,29 +739,176 @@ function openInvoiceForm(ctx, invoice, options = {}) {
       });
 
       if (missing) toast(`${faNum(missing)} ردیف در لیست کالاها نبود؛ موجودی آن‌ها تغییر نکرد.`, 'orange');
-
-      toast('فاکتور ذخیره شد', 'green');
-
+      toast(isProforma ? 'پیش‌فاکتور ذخیره شد' : 'فاکتور ذخیره شد', 'green');
       ctx.refresh();
       return true;
     },
   });
 }
 
-function printInvoice(state, inv) {
+/** تبدیل یک‌کلیکی پیش‌فاکتور به فاکتور فروش واقعی */
+async function convertProformaToSale(ctx, proforma) {
+  if (!proforma || proforma.kind !== 'پیش‌فاکتور') return;
+  if (proforma.convertedInvoiceId) {
+    toast('این پیش‌فاکتور قبلاً به فاکتور فروش تبدیل شده است.', 'orange');
+    return;
+  }
+  const ok = await confirmDialog({
+    title: `تبدیل پیش‌فاکتور #${faNum(proforma.no || '')} به فاکتور فروش؟`,
+    message: 'یک فاکتور فروش جدید صادر می‌شود، موجودی کالاها از انبار کسر می‌شود و مبلغ آن در حساب مشتری و دفتر درآمد ثبت می‌گردد.',
+    confirmLabel: 'تبدیل به فاکتور فروش',
+    danger: false,
+  });
+  if (!ok) return;
+
+  const { state, store } = ctx;
+  let sale;
+  store.batch(() => {
+    sale = store.put('invoice', {
+      no: nextInvoiceNo(state),
+      kind: 'فروش',
+      date: todayIso(),
+      due: todayIso(),
+      contactId: proforma.contactId || '',
+      priceTier: proforma.priceTier || 'retail',
+      discount: num(proforma.discount),
+      taxRate: num(proforma.taxRate),
+      openingPaid: 0,
+      items: (proforma.items || []).map((it) => ({ ...it })),
+      note: `تبدیل‌شده از پیش‌فاکتور #${proforma.no || ''}${proforma.note ? ` — ${proforma.note}` : ''}`,
+    });
+    applyStockChange(store, state, 'فروش', sale.items, 1);
+    ledgerEntry(store, sale, { amount: invoiceTotal(sale), contactId: sale.contactId, method: 'اعتباری', date: sale.date });
+    store.put('invoice', { ...proforma, convertedInvoiceId: sale.id });
+  });
+  toast(`فاکتور فروش #${faNum(sale.no)} صادر شد`, 'green');
+  ctx.refresh();
+}
+
+/** تقسیط ماندهٔ یک فاکتور فروش */
+function openInstallmentPlanDrawer(ctx, inv) {
+  if (!inv || inv.kind !== 'فروش') return;
+  const { state, store } = ctx;
+  const bal = invoiceBalance(inv, state.txns);
+  if (bal <= 0) { toast('این فاکتور قبلاً کامل تسویه شده است.', 'orange'); return; }
+
+  openDrawer({
+    title: `تقسیط فاکتور #${faNum(inv.no || '')}`,
+    submitLabel: 'ساخت جدول اقساط',
+    body: `
+      ${banner(`مانده قابل تقسیط: <b>${toman(bal)}</b> — مشتری: <b>${esc(contactName(state, inv.contactId))}</b>`, 'blue', icon('calendar'))}
+      <div class="form-grid" style="margin-top:var(--sp-3)">
+        ${numberField('count', 'تعداد اقساط', '4', { placeholder: 'مثلاً 4 یا 6' })}
+        ${dateField('firstDue', 'سررسید اولین قسط', isoPlusDays(30))}
+        ${numberField('stepDays', 'فاصله اقساط (روز)', '30')}
+        ${numberField('markupPct', 'درصد کارمزد/سود اقساط (اختیاری)', '0')}
+      </div>
+      <div class="totals" id="inst-preview" style="margin-top:var(--sp-3)"></div>`,
+    onMount(form) {
+      const recalc = () => {
+        const count = Math.max(1, Math.min(36, Math.round(num($('[name=count]', form).value) || 4)));
+        const pct = Math.max(0, num($('[name=markupPct]', form).value));
+        const grand = Math.round(bal * (1 + pct / 100));
+        const each = Math.round(grand / count);
+        $('#inst-preview', form).innerHTML = `
+          <div class="line"><span>جمع کل با کارمزد</span><b class="nums">${toman(grand)}</b></div>
+          <div class="line grand"><span>مبلغ هر قسط (${faNum(count)} قسط)</span><b class="nums">${toman(each)}</b></div>`;
+      };
+      form.addEventListener('input', recalc);
+      recalc();
+    },
+    onSubmit(values) {
+      const count = Math.max(1, Math.min(36, Math.round(num(values.count) || 0)));
+      if (count < 1) { toast('تعداد اقساط معتبر نیست.', 'red'); return false; }
+      const step = Math.max(1, Math.round(num(values.stepDays) || 30));
+      const pct = Math.max(0, num(values.markupPct));
+      const grand = Math.round(bal * (1 + pct / 100));
+      const baseAmt = Math.floor(grand / count);
+      let rem = grand - baseAmt * count;
+      const firstIso = values.firstDue || isoPlusDays(30);
+
+      const addDaysTo = (iso, d) => {
+        const [y, m, day] = String(iso).split('-').map(Number);
+        const dt = new Date(y, (m || 1) - 1, (day || 1) + d);
+        return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+      };
+
+      store.batch(() => {
+        // حذف اقساط پرداخت‌نشده قبلی همین فاکتور در صورت تقسیط مجدد
+        (state.installments || [])
+          .filter((q) => q.invoiceId === inv.id && q.status !== 'پرداخت شده')
+          .forEach((q) => store.remove('installment', q.id));
+
+        for (let i = 0; i < count; i += 1) {
+          const amt = baseAmt + (i === count - 1 ? rem : 0);
+          store.put('installment', {
+            invoiceId: inv.id,
+            invoiceNo: inv.no || '',
+            contactId: inv.contactId || '',
+            no: i + 1,
+            totalCount: count,
+            due: addDaysTo(firstIso, i * step),
+            amount: amt,
+            status: 'در انتظار',
+            paidDate: '',
+            note: `قسط ${faNum(i + 1)} از ${faNum(count)} — فاکتور #${inv.no || ''}`,
+          });
+        }
+      });
+      toast(`${faNum(count)} قسط ساخته شد`, 'green');
+      ctx.go('installments');
+      return true;
+    },
+  });
+}
+
+function printInvoice(state, inv, mode = 'a4') {
+  if (!inv) return;
+  const s = state.settings;
+  const title = inv.kind === 'پیش‌فاکتور' ? 'پیش‌فاکتور' : `فاکتور ${inv.kind}`;
+
+  if (mode === '80mm') {
+    const rows = (inv.items || []).map((it) => `<tr>
+      <td>${esc(it.desc)}</td>
+      <td class="nums">${faNum(it.qty)}</td>
+      <td class="nums">${money(Math.max(0, num(it.qty) * num(it.price) - num(it.discount)))}</td>
+    </tr>`).join('');
+    document.getElementById('print-area').innerHTML = `
+      <div class="print-receipt-80">
+        <div class="rh">
+          <h3>${esc(s.shop || 'حساب‌یار')}</h3>
+          ${s.phone ? `<div>تلفن: ${faNum(esc(s.phone))}</div>` : ''}
+          ${s.address ? `<div>${esc(s.address)}</div>` : ''}
+        </div>
+        <div class="rmeta"><span>${esc(title)} #${faNum(inv.no || '')}</span><span>${isoToJalali(inv.date)}</span></div>
+        <div class="rmeta"><span>مشتری: ${esc(contactName(state, inv.contactId))}</span></div>
+        <table>
+          <thead><tr><th>کالا</th><th>تعداد</th><th>مبلغ</th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+        ${inv.discount ? `<div class="rsum"><span>تخفیف</span><span class="nums">${toman(inv.discount)}</span></div>` : ''}
+        ${inv.taxRate ? `<div class="rsum"><span>مالیات</span><span class="nums">${toman(invoiceTax(inv))}</span></div>` : ''}
+        <div class="rsum grand"><span>جمع کل</span><span class="nums">${toman(invoiceTotal(inv))}</span></div>
+        ${inv.kind !== 'پیش‌فاکتور' ? `<div class="rsum"><span>پرداخت‌شده</span><span class="nums">${toman(invoicePaid(inv, state.txns))}</span></div>
+        <div class="rsum"><span>مانده</span><span class="nums">${toman(invoiceBalance(inv, state.txns))}</span></div>` : ''}
+        <div class="rf">از خرید شما سپاسگزاریم 🌿</div>
+      </div>`;
+    window.print();
+    return;
+  }
+
   const rows = (inv.items || []).map((it, i) => `<tr>
     <td>${faNum(i + 1)}</td><td>${esc(it.desc)}</td><td>${faNum(it.qty)}</td>
     <td>${money(it.price)}</td><td>${money(it.discount)}</td>
     <td>${money(Math.max(0, num(it.qty) * num(it.price) - num(it.discount)))}</td></tr>`).join('');
 
-  const s = state.settings;
   document.getElementById('print-area').innerHTML = `
     <div class="print-doc">
       <div class="ph">
         <div><h2>${esc(s.shop || 'فاکتور')}</h2>
           <div>${esc(s.address || '')}</div><div>${esc(s.phone || '')}</div></div>
         <div style="text-align:left">
-          <div><b>فاکتور ${esc(inv.kind)}</b></div>
+          <div><b>${esc(title)}</b></div>
           <div>شماره: ${faNum(inv.no || '')}</div>
           <div>تاریخ: ${isoToJalali(inv.date)}</div>
         </div>
@@ -627,22 +923,60 @@ function printInvoice(state, inv) {
           <tr><td>تخفیف</td><td>${toman(inv.discount)}</td></tr>
           <tr><td>مالیات</td><td>${toman(invoiceTax(inv))}</td></tr>
           <tr class="grand"><td>قابل پرداخت</td><td>${toman(invoiceTotal(inv))}</td></tr>
-          <tr><td>پرداخت شده</td><td>${toman(invoicePaid(inv, state.txns))}</td></tr>
-          <tr><td>مانده</td><td>${toman(invoiceBalance(inv, state.txns))}</td></tr>
+          ${inv.kind !== 'پیش‌فاکتور' ? `<tr><td>پرداخت شده</td><td>${toman(invoicePaid(inv, state.txns))}</td></tr>
+          <tr><td>مانده</td><td>${toman(invoiceBalance(inv, state.txns))}</td></tr>` : ''}
         </table>
       </div>
     </div>`;
   window.print();
 }
 
+/** کشوی چاپ (A4 و فیش ۸۰mm) و ارسال به واتساپ / تلگرام / پیامک */
+function openSharePrintDrawer(ctx, inv) {
+  if (!inv) return;
+  const { state } = ctx;
+  const contact = state.contacts.find((c) => c.id === inv.contactId);
+  const textBody = invoiceShareText(state, inv);
+  const waUrl = formatWhatsappUrl(contact?.phone || '', textBody);
+
+  openDrawer({
+    title: `چاپ و ارسال ${inv.kind === 'پیش‌فاکتور' ? 'پیش‌فاکتور' : 'فاکتور'} #${faNum(inv.no || '')}`,
+    body: `
+      <div class="cluster" style="margin-bottom:var(--sp-4)">
+        <button type="button" class="btn btn-primary" data-do-print="a4">${icon('print', 16)} چاپ رسمی A4</button>
+        <button type="button" class="btn" data-do-print="80mm">${icon('receipt', 16)} چاپ فیش حرارتی ۸۰mm</button>
+        <a class="btn" href="${esc(waUrl)}" target="_blank" rel="noopener" style="color:var(--green)">${icon('share', 16)} ارسال در واتساپ</a>
+        <button type="button" class="btn" data-do-copy>کپی متن برای تلگرام / پیامک</button>
+      </div>
+      <div class="field">
+        <label class="lbl">پیش‌نمایش متن ارسالی</label>
+        <textarea rows="10" readonly style="font-size:.86rem;line-height:1.7">${esc(textBody)}</textarea>
+      </div>`,
+    onMount(form, api2) {
+      form.addEventListener('click', async (e) => {
+        const pr = e.target.closest('[data-do-print]');
+        if (pr) { api2.close(); printInvoice(state, inv, pr.dataset.doPrint); return; }
+        if (e.target.closest('[data-do-copy]')) {
+          try { await navigator.clipboard.writeText(textBody); toast('متن فاکتور کپی شد', 'green'); }
+          catch { toast('کپی ممکن نشد', 'red'); }
+        }
+      });
+    },
+  });
+}
+
 export const invoices = {
-  title: 'فاکتورها',
-  subtitle: () => 'فاکتورهای فروش، خرید و مرجوعی',
-  actions: () => '<button class="btn btn-primary" data-new-invoice>فاکتور جدید</button>',
+  title: 'فاکتورها و پیش‌فاکتورها',
+  subtitle: () => 'فاکتور فروش، پیش‌فاکتور، خرید، مرجوعی، چاپ فیش ۸۰mm و تقسیط',
+  actions: () => `
+    <button class="btn" data-new-proforma>پیش‌فاکتور جدید</button>
+    <button class="btn btn-primary" data-new-invoice>فاکتور جدید</button>`,
   openForm: openInvoiceForm,
 
   render(ctx) {
     const { state, query } = ctx;
+    const seeCost = canActor(ctx.store.actor, 'seeCost');
+    const canDel = canActor(ctx.store.actor, 'deleteInvoice');
     const kind = ctx.params.kind || 'همه';
     const list = state.invoices
       .filter((i) => kind === 'همه' || i.kind === kind)
@@ -651,19 +985,23 @@ export const invoices = {
 
     const rows = list.map((inv) => {
       const st = invoiceStatus(inv, state.txns);
+      const isProforma = inv.kind === 'پیش‌فاکتور';
+      const bal = isProforma ? 0 : invoiceBalance(inv, state.txns);
       return {
         _id: inv.id,
         no: `<span class="nums">#${faNum(inv.no || '')}</span>${inv.refKey ? `<div class="tiny muted">${esc(refLabel(state, inv.refKey))}</div>` : ''}`,
-        kind: chip(inv.kind, inv.kind === 'فروش' ? 'green' : inv.kind === 'خرید' ? 'blue' : 'orange'),
+        kind: chip(inv.kind, inv.kind === 'فروش' ? 'green' : inv.kind === 'پیش‌فاکتور' ? 'blue' : inv.kind === 'خرید' ? 'blue' : 'orange'),
         party: esc(contactName(state, inv.contactId)),
         date: isoToJalali(inv.date),
         total: money(invoiceTotal(inv)),
-        balance: money(invoiceBalance(inv, state.txns)),
+        balance: isProforma ? '<span class="muted">—</span>' : money(bal),
         status: chip(st.label, st.tone === 'neutral' ? '' : st.tone),
         actions: rowActions([
-          { icon: icon('print'), title: 'چاپ', attrs: `data-print="${inv.id}"` },
+          ...(isProforma && !inv.convertedInvoiceId ? [{ icon: icon('check'), title: 'تبدیل به فاکتور فروش', attrs: `data-convert-proforma="${inv.id}"` }] : []),
+          ...(inv.kind === 'فروش' && bal > 0 ? [{ icon: icon('calendar'), title: 'تقسیط مانده فاکتور', attrs: `data-installment="${inv.id}"` }] : []),
+          { icon: icon('share'), title: 'چاپ (A4 / فیش ۸۰mm) و ارسال واتساپ', attrs: `data-share="${inv.id}"` },
           { icon: icon('edit'), title: 'ویرایش', attrs: `data-edit="${inv.id}"` },
-          { icon: icon('trash'), title: 'حذف', attrs: `data-del="${inv.id}"`, danger: true },
+          ...(canDel ? [{ icon: icon('trash'), title: 'حذف', attrs: `data-del="${inv.id}"`, danger: true }] : []),
         ]),
       };
     });
@@ -672,10 +1010,10 @@ export const invoices = {
     const totalProfit = list.filter((i) => SALES_SIGN[i.kind]).reduce((a, i) => a + SALES_SIGN[i.kind] * invoiceProfit(i, state.products), 0);
 
     return `
-      <div class="grid cols-3" style="margin-bottom:var(--sp-4)">
-        ${stat({ label: 'تعداد فاکتور', value: faNum(list.length) })}
+      <div class="grid ${seeCost ? 'cols-3' : 'cols-2'}" style="margin-bottom:var(--sp-4)">
+        ${stat({ label: 'تعداد سند', value: faNum(list.length) })}
         ${stat({ label: 'جمع فروش نمایش داده‌شده', value: moneyShort(totalSales), unit: 'تومان', tone: 'green' })}
-        ${stat({ label: 'سود ناخالص', value: moneyShort(totalProfit), unit: 'تومان', tone: 'orange' })}
+        ${seeCost ? stat({ label: 'سود ناخالص', value: moneyShort(totalProfit), unit: 'تومان', tone: 'orange' }) : ''}
       </div>
       <div class="cluster" style="margin-bottom:var(--sp-4)">
         ${['همه', ...INVOICE_KINDS].map((k) =>
@@ -692,14 +1030,21 @@ export const invoices = {
           { key: 'balance', label: 'مانده', num: true },
           { key: 'status', label: 'وضعیت' },
           { key: 'actions', label: '' },
-        ], rows, { emptyState: empty('فاکتوری یافت نشد', 'فیلتر را تغییر دهید یا فاکتور جدید بسازید.', icon('invoice', 28), '<button class="btn btn-primary btn-sm" data-new-invoice>فاکتور جدید</button>') }),
+        ], rows, { emptyState: empty('فاکتوری یافت نشد', 'فیلتر را تغییر دهید یا فاکتور / پیش‌فاکتور جدید بسازید.', icon('invoice', 28), '<button class="btn btn-primary btn-sm" data-new-invoice>فاکتور جدید</button>') }),
       })}`;
   },
 
   mount(root, ctx) {
     root.addEventListener('click', async (e) => {
+      if (e.target.closest('[data-new-proforma]')) return openInvoiceForm(ctx, null, { kind: 'پیش‌فاکتور' });
       const filter = e.target.closest('[data-filter]');
       if (filter) return ctx.setParams({ kind: filter.dataset.filter });
+      const conv = e.target.closest('[data-convert-proforma]');
+      if (conv) return convertProformaToSale(ctx, ctx.state.invoices.find((i) => i.id === conv.dataset.convertProforma));
+      const inst = e.target.closest('[data-installment]');
+      if (inst) return openInstallmentPlanDrawer(ctx, ctx.state.invoices.find((i) => i.id === inst.dataset.installment));
+      const share = e.target.closest('[data-share]');
+      if (share) return openSharePrintDrawer(ctx, ctx.state.invoices.find((i) => i.id === share.dataset.share));
       const edit = e.target.closest('[data-edit]');
       if (edit) {
         const inv = ctx.state.invoices.find((i) => i.id === edit.dataset.edit);
@@ -739,7 +1084,6 @@ export const invoices = {
         }
         ctx.store.batch(() => {
           if (back) applyStockChange(ctx.store, ctx.state, inv.kind, inv.items || [], -1);
-          // ثبت خودکار نسیهٔ همین فاکتور هم حذف می‌شود تا درآمد ساختگی نماند
           ctx.state.txns.filter((t) => t.invoiceId === inv.id && t.accrual)
             .forEach((t) => ctx.store.remove('txn', t.id));
           ctx.store.remove('invoice', inv.id);
@@ -768,36 +1112,237 @@ export function nextSku(products) {
 
 function productForm(ctx, product) {
   const { state, store } = ctx;
-  const p = product || { name: '', sku: '', unit: UNITS[0], loc: '', buy: '', sell: '', stock: 0, min: 1 };
+  const seeCost = canActor(store.actor, 'seeCost');
+  const p = product || { name: '', sku: '', barcode: '', unit: UNITS[0], loc: '', buy: '', sell: '', sellWholesale: '', sellPartner: '', stock: 0, min: 1 };
 
   openDrawer({
     title: product ? 'ویرایش کالا' : 'کالای جدید',
     body: `<div class="form-grid">
       ${text('name', 'نام کالا', p.name, { span: true })}
+      <div class="field">
+        <label class="lbl">بارکد کالا (اختیاری)</label>
+        <div class="cluster" style="flex-wrap:nowrap">
+          <input name="barcode" class="ltr" style="flex:1" value="${esc(p.barcode || '')}" placeholder="اسکن یا تایپ بارکد" />
+          <button type="button" class="btn btn-sm" id="p-scan-bc" title="اسکن بارکد با دوربین">${icon('barcode', 16)}</button>
+        </div>
+      </div>
       ${select('unit', 'واحد', UNITS, p.unit)}
-      ${numberField('sell', 'قیمت فروش (تومان)', p.sell)}
-      ${numberField('buy', 'قیمت خرید (تومان)', p.buy, { hint: `خالی بماند: ${faNum(state.settings.autoMargin)}٪ کمتر از قیمت فروش` })}
+      ${numberField('sell', 'قیمت فروش تک (تومان)', p.sell)}
+      ${seeCost ? numberField('buy', 'قیمت خرید (تومان)', p.buy, { hint: `خالی بماند: ${faNum(state.settings.autoMargin)}٪ کمتر از قیمت فروش` }) : ''}
+      ${numberField('sellWholesale', 'قیمت عمده (اختیاری)', p.sellWholesale || '')}
+      ${numberField('sellPartner', 'قیمت همکار (اختیاری)', p.sellPartner || '')}
       ${numberField('stock', 'موجودی', p.stock)}
       ${numberField('min', 'حداقل موجودی', p.min)}
-      ${text('loc', 'محل نگهداری', p.loc)}
+      ${text('loc', 'محل نگهداری', p.loc, { span: true })}
       <p class="small muted" style="grid-column:1/-1">کد کالا خودکار ساخته می‌شود${p.sku ? ` — کد این کالا: ${esc(p.sku)}` : ''}</p>
     </div>`,
     onMount(form) {
       const buyEl = $('[name=buy]', form);
       const sellEl = $('[name=sell]', form);
-      sellEl.addEventListener('input', () => {
-        if (!num(buyEl.value)) buyEl.placeholder = String(buyFromSell(sellEl.value, state.settings.autoMargin));
+      const bcEl = $('[name=barcode]', form);
+      sellEl?.addEventListener('input', () => {
+        if (buyEl && !num(buyEl.value)) buyEl.placeholder = String(buyFromSell(sellEl.value, state.settings.autoMargin));
+      });
+      $('#p-scan-bc', form)?.addEventListener('click', () => {
+        openBarcodeScanner({
+          title: 'اسکن بارکد کالا',
+          onScan: (code) => { if (bcEl) bcEl.value = code; toast('بارکد ثبت شد', 'green'); },
+        });
       });
     },
     onSubmit(values) {
       if (!values.name) { toast('نام کالا الزامی است.', 'red'); return false; }
       const sell = num(values.sell);
-      const buy = num(values.buy) || buyFromSell(sell, state.settings.autoMargin);
+      const buy = seeCost ? (num(values.buy) || buyFromSell(sell, state.settings.autoMargin)) : num(p.buy);
       const sku = p.sku || nextSku(state.products);
       store.put('product', {
-        ...(product || {}), id: p.id, ...values, sku, buy, sell, stock: num(values.stock), min: num(values.min),
+        ...(product || {}),
+        id: p.id,
+        ...values,
+        barcode: enDigits(values.barcode || '').trim(),
+        sku,
+        buy,
+        sell,
+        sellWholesale: num(values.sellWholesale),
+        sellPartner: num(values.sellPartner),
+        stock: num(values.stock),
+        min: num(values.min),
       });
       toast('کالا ذخیره شد', 'green');
+      ctx.refresh();
+      return true;
+    },
+  });
+}
+
+/** کاردکس (تاریخچه کامل ورود، خروج و تعدیل انبار) یک کالا */
+function productKardexDrawer(ctx, product) {
+  if (!product) return;
+  const seeCost = canActor(ctx.store.actor, 'seeCost');
+  const k = productKardex(ctx.state, product.id);
+
+  openDrawer({
+    title: `کاردکس کالا — ${product.name}`,
+    wide: true,
+    extraActions: `<button type="button" class="btn btn-sm" data-kardex-adj>ثبت تعدیل / ضایعات</button>`,
+    body: `
+      <div class="grid cols-4" style="margin-bottom:var(--sp-4)">
+        ${stat({ label: 'موجودی فعلی', value: faNum(num(product.stock)), unit: product.unit || 'عدد', tone: 'blue' })}
+        ${stat({ label: 'کل ورود', value: `+${faNum(k.totalIn)}`, unit: product.unit || 'عدد', tone: 'green' })}
+        ${stat({ label: 'کل خروج', value: `−${faNum(k.totalOut)}`, unit: product.unit || 'عدد', tone: 'red' })}
+        ${seeCost
+          ? stat({ label: 'سود کل این کالا', value: moneyShort(k.totalProfit), unit: 'تومان', tone: k.totalProfit >= 0 ? 'green' : 'red', hint: `فروش: ${moneyShort(k.totalSales)}` })
+          : stat({ label: 'جمع فروش', value: moneyShort(k.totalSales), unit: 'تومان', tone: 'green' })}
+      </div>
+      ${k.openingStock !== 0 ? `<p class="small muted" style="margin-bottom:var(--sp-3)">موجودی اولیهٔ پایه پیش از اسناد ثبت‌شده: <b>${faNum(k.openingStock)} ${esc(product.unit || '')}</b></p>` : ''}
+      ${table([
+        { key: 'date', label: 'تاریخ' },
+        { key: 'kind', label: 'نوع حرکت' },
+        { key: 'party', label: 'طرف حساب / منبع' },
+        { key: 'delta', label: 'ورود / خروج', num: true },
+        { key: 'balance', label: 'مانده', num: true },
+        { key: 'price', label: 'فی', num: true },
+      ], k.moves.map((m) => ({
+        date: isoToJalali(m.date),
+        kind: `${chip(m.kind, m.delta > 0 ? 'green' : 'red')} <span class="tiny muted">${esc(m.ref)}</span>`,
+        party: `${esc(m.party)}${m.note ? `<div class="tiny muted">${esc(m.note)}</div>` : ''}`,
+        delta: `<b class="nums" style="color:${m.delta > 0 ? 'var(--green)' : 'var(--red)'}">${m.delta > 0 ? '+' : ''}${faNum(m.delta)}</b>`,
+        balance: `<b class="nums">${faNum(m.balance)}</b>`,
+        price: money(m.price),
+      })), { emptyState: empty('هنوز گردشی برای این کالا ثبت نشده', 'با صدور فاکتور خرید/فروش یا انبارگردانی، تاریخچه اینجا ثبت می‌شود.', icon('history', 28)) })}
+    `,
+    onMount(form, api2) {
+      form.closest('.drawer')?.addEventListener('click', (e) => {
+        if (!e.target.closest('[data-kardex-adj]')) return;
+        api2.close();
+        openDrawer({
+          title: `تعدیل موجودی «${product.name}»`,
+          submitLabel: 'ثبت تعدیل',
+          body: `<div class="form-grid">
+            ${select('reason', 'علت تغییر موجودی', ['انبارگردانی', 'ضایعات / خرابی', 'ورود دستی', 'خروج دستی'], 'انبارگردانی')}
+            ${dateField('date', 'تاریخ', todayIso())}
+            ${numberField('counted', `موجودی واقعی جدید (فعلی: ${faNum(num(product.stock))})`, num(product.stock))}
+            ${textarea('note', 'توضیح', '')}
+          </div>`,
+          onSubmit(vals) {
+            const nextStock = num(vals.counted);
+            const delta = nextStock - num(product.stock);
+            if (delta === 0) { toast('موجودی تغییری نکرد.', 'orange'); return false; }
+            ctx.store.batch(() => {
+              ctx.store.put('product', { ...product, stock: nextStock });
+              ctx.store.put('adjust', {
+                productId: product.id,
+                productName: product.name,
+                date: vals.date || todayIso(),
+                reason: vals.reason || 'انبارگردانی',
+                before: num(product.stock),
+                after: nextStock,
+                delta,
+                unitCost: num(product.buy),
+                note: vals.note || '',
+              });
+            });
+            toast('موجودی و کاردکس کالا به‌روز شد', 'green');
+            ctx.refresh();
+            return true;
+          },
+        });
+      });
+    },
+  });
+}
+
+/** انبارگردانی گروهی: وارد کردن موجودی واقعی شمارش‌شده و ثبت خودکار سند تعدیل */
+function stocktakeDrawer(ctx) {
+  const { state, store } = ctx;
+  const list = state.products.slice().sort((a, b) => String(a.name).localeCompare(String(b.name), 'fa'));
+  if (!list.length) { toast('ابتدا کالاها را ثبت کنید.', 'orange'); return; }
+
+  openDrawer({
+    title: 'انبارگردانی و تطبیق موجودی فیزیکی',
+    wide: true,
+    submitLabel: 'ثبت نهایی اختلاف‌ها',
+    body: `
+      ${banner('موجودی شمارش‌شدهٔ هر کالا را وارد کنید؛ برای کالاهایی که اختلاف دارند سند «انبارگردانی» در کاردکس ثبت و موجودی اصلاح می‌شود.', 'blue', icon('box'))}
+      <div class="field" style="margin:var(--sp-3) 0">
+        <input id="st-search" type="search" placeholder="جست‌وجوی کالا در لیست انبارگردانی…" />
+      </div>
+      <div class="table-wrap" style="max-height:54dvh;overflow:auto">
+        <table class="data">
+          <thead><tr><th>کالا</th><th class="num">موجودی سیستم</th><th class="num">شمارش واقعی</th><th class="num">اختلاف</th></tr></thead>
+          <tbody id="st-body">
+            ${list.map((p) => `<tr data-st-row="${p.id}" data-st-name="${esc(normText(`${p.name} ${p.sku || ''} ${p.barcode || ''}`))}">
+              <td><b>${esc(p.name)}</b><div class="tiny muted">${esc(p.sku || '')}</div></td>
+              <td class="num nums">${faNum(num(p.stock))} ${esc(p.unit || '')}</td>
+              <td class="num"><input class="nums" style="width:110px;text-align:center" inputmode="decimal" data-st-in="${p.id}" data-cur="${num(p.stock)}" data-buy="${num(p.buy)}" value="${num(p.stock)}" /></td>
+              <td class="num nums" data-st-diff="${p.id}"><span class="muted">۰</span></td>
+            </tr>`).join('')}
+          </tbody>
+        </table>
+      </div>
+      <div class="totals" id="st-summary" style="margin-top:var(--sp-3)"></div>`,
+    onMount(form) {
+      const recalc = () => {
+        let changed = 0;
+        let valDiff = 0;
+        $$('[data-st-in]', form).forEach((el) => {
+          const cur = num(el.dataset.cur);
+          const next = num(el.value);
+          const diff = next - cur;
+          const cell = $(`[data-st-diff="${el.dataset.stIn}"]`, form);
+          if (diff !== 0) {
+            changed += 1;
+            valDiff += diff * num(el.dataset.buy);
+            if (cell) cell.innerHTML = `<b style="color:${diff > 0 ? 'var(--green)' : 'var(--red)'}">${diff > 0 ? '+' : ''}${faNum(diff)}</b>`;
+          } else if (cell) {
+            cell.innerHTML = '<span class="muted">۰</span>';
+          }
+        });
+        $('#st-summary', form).innerHTML = `
+          <div class="line"><span>تعداد کالاهای دارای اختلاف</span><b class="nums">${faNum(changed)} کالا</b></div>
+          <div class="line grand"><span>ارزش ریالی/تومانی اختلاف (به قیمت خرید)</span><b class="nums" style="color:${valDiff >= 0 ? 'var(--green)' : 'var(--red)'}">${valDiff > 0 ? '+' : ''}${toman(valDiff)}</b></div>`;
+      };
+      form.addEventListener('input', (e) => {
+        if (e.target.id === 'st-search') {
+          const q = normText(e.target.value);
+          $$('[data-st-row]', form).forEach((tr) => {
+            tr.style.display = !q || tr.dataset.stName.includes(q) ? '' : 'none';
+          });
+          return;
+        }
+        recalc();
+      });
+      recalc();
+    },
+    onSubmit(_vals, { form }) {
+      const changes = [];
+      $$('[data-st-in]', form).forEach((el) => {
+        const cur = num(el.dataset.cur);
+        const next = num(el.value);
+        if (next !== cur) changes.push({ id: el.dataset.stIn, cur, next, delta: next - cur });
+      });
+      if (!changes.length) { toast('هیچ اختلافی برای ثبت وجود ندارد.', 'orange'); return false; }
+
+      const today = todayIso();
+      store.batch(() => {
+        changes.forEach((ch) => {
+          const prod = state.products.find((p) => p.id === ch.id);
+          if (!prod) return;
+          store.put('product', { ...prod, stock: ch.next });
+          store.put('adjust', {
+            productId: prod.id,
+            productName: prod.name,
+            date: today,
+            reason: 'انبارگردانی',
+            before: ch.cur,
+            after: ch.next,
+            delta: ch.delta,
+            unitCost: num(prod.buy),
+            note: `انبارگردانی ${isoToJalali(today)}`,
+          });
+        });
+      });
+      toast(`موجودی ${faNum(changes.length)} کالا اصلاح و در کاردکس ثبت شد`, 'green');
       ctx.refresh();
       return true;
     },
@@ -868,6 +1413,10 @@ export function quickSaleForm(ctx, product) {
     body: `
       <datalist id="product-list">${state.products.map((p) => `<option value="${esc(p.name)}"></option>`).join('')}</datalist>
       ${draftRows.length ? banner(`<b>${faNum(draftRows.length)} ردیف</b> از پیش‌نویس قبلی بازیابی شد.`, 'blue', icon('info')) + '<div style="height:var(--sp-3)"></div>' : ''}
+      <div class="cluster" style="margin-bottom:var(--sp-3)">
+        <div style="flex:1;min-width:160px">${select('priceTier', 'سطح قیمت', PRICE_TIERS, (draft && draft.priceTier) || 'retail')}</div>
+        <button type="button" class="btn btn-sm" id="q-scan-item" style="align-self:flex-end">${icon('barcode', 16)} اسکن بارکد</button>
+      </div>
       <div class="line-head">
         <span>کالا</span><span>تعداد</span><span>قیمت واحد</span><span>تخفیف</span><span></span>
       </div>
@@ -916,16 +1465,44 @@ export function quickSaleForm(ctx, product) {
 
       form.addEventListener('input', (e) => {
         if (e.target.name === 'desc') {
-          const prod = state.products.find((p) => normText(p.name) === normText(e.target.value));
+          const prod = state.products.find((p) => normText(p.name) === normText(e.target.value))
+            || findProductByCode(state.products, e.target.value);
           if (prod) {
+            if (e.target.value.trim() !== prod.name) e.target.value = prod.name;
+            const tier = $('[name=priceTier]', form)?.value || 'retail';
             const priceEl = $('[name=price]', e.target.closest('[data-item]'));
-            if (!num(priceEl.value)) priceEl.value = num(prod.sell);
+            if (!num(priceEl.value)) priceEl.value = productPriceForTier(prod, tier);
           }
         }
         recalc();
         saveDraft();
       });
-      form.addEventListener('change', () => { recalc(); saveDraft(); });
+      form.addEventListener('change', (e) => {
+        if (e.target.name === 'contactId') {
+          const c = state.contacts.find((x) => x.id === e.target.value);
+          const tierEl = $('[name=priceTier]', form);
+          if (c?.priceTier && tierEl) tierEl.value = c.priceTier;
+        }
+        recalc();
+        saveDraft();
+      });
+
+      $('#q-scan-item', form)?.addEventListener('click', () => {
+        openBarcodeScanner({
+          title: 'اسکن بارکد در فروش سریع',
+          onScan: (code) => addScannedProductToForm(form, state, code, {
+            tier: $('[name=priceTier]', form)?.value || 'retail',
+            onUpdated: () => { recalc(); saveDraft(); },
+          }),
+        });
+      });
+
+      bindHardwareScanner(form, (code) => {
+        addScannedProductToForm(form, state, code, {
+          tier: $('[name=priceTier]', form)?.value || 'retail',
+          onUpdated: () => { recalc(); saveDraft(); },
+        });
+      });
 
       $('#q-add-item', form).addEventListener('click', () => {
         $('#items', form).insertAdjacentHTML('beforeend', itemRowHtml());
@@ -1022,45 +1599,67 @@ export function quickSaleForm(ctx, product) {
 export const products = {
 
   title: 'کالاها و موجودی',
-  subtitle: () => 'لیست کامل محصولات مغازه با قیمت خرید، فروش و موجودی',
-  actions: () => `
-    <button class="btn btn-primary" data-quick>فروش سریع</button>
-    <button class="btn" data-go="bulk">ورود گروهی (اکسل)</button>
-    <button class="btn" data-bump>افزایش گروهی قیمت</button>
-    <button class="btn btn-primary" data-new>کالای جدید</button>`,
+  subtitle: () => 'لیست کامل محصولات، چندنرخی (تک/عمده/همکار)، بارکد، کاردکس و انبارگردانی',
+  actions: (ctx) => {
+    const canStock = canActor(ctx?.store?.actor, 'manageStock');
+    return `
+      <button class="btn" data-scan-prod>${icon('barcode', 16)} اسکن بارکد</button>
+      <button class="btn btn-primary" data-quick>فروش سریع</button>
+      ${canStock ? `<button class="btn" data-stocktake>انبارگردانی</button>
+      <button class="btn" data-go="bulk">ورود گروهی (اکسل)</button>
+      <button class="btn" data-bump>افزایش گروهی قیمت</button>
+      <button class="btn btn-primary" data-new>کالای جدید</button>` : ''}`;
+  },
 
   render(ctx) {
     const { state, query } = ctx;
+    const seeCost = canActor(ctx.store.actor, 'seeCost');
+    const canStock = canActor(ctx.store.actor, 'manageStock');
     const view = ctx.params.f || 'all';
     const isOut = (p) => num(p.stock) <= 0;
     const isLow = (p) => num(p.stock) <= num(p.min);
     const list = state.products
-      .filter((p) => !query || normText(`${p.name || ''} ${p.sku || ''}`).includes(normText(query)))
+      .filter((p) => !query || normText(`${p.name || ''} ${p.sku || ''} ${p.barcode || ''}`).includes(normText(query)))
       .filter((p) => (view === 'out' ? isOut(p) : view === 'low' ? isLow(p) : true))
       .sort((a, b) => String(a.name).localeCompare(String(b.name), 'fa'));
 
     const rows = list.map((p) => {
       const out = num(p.stock) <= 0;
       const low = !out && num(p.stock) <= num(p.min);
+      const tiers = [
+        num(p.sellWholesale) > 0 ? `عمده: ${money(p.sellWholesale)}` : '',
+        num(p.sellPartner) > 0 ? `همکار: ${money(p.sellPartner)}` : '',
+      ].filter(Boolean).join(' · ');
       return {
         _id: p.id,
-        name: `<b>${esc(p.name)}</b>${p.sku ? `<div class="tiny muted">${esc(p.sku)}</div>` : ''}`,
+        name: `<b>${esc(p.name)}</b><div class="tiny muted">${esc(p.sku || '')}${p.barcode ? ` · بارکد ${esc(p.barcode)}` : ''}</div>`,
         buy: money(p.buy),
-        sell: `<b class="nums">${money(p.sell)}</b>`,
+        sell: `<b class="nums">${money(p.sell)}</b>${tiers ? `<div class="tiny muted nums">${tiers}</div>` : ''}`,
         stock: `${faNum(num(p.stock))} ${esc(p.unit || '')} ${out ? chip('تمام شده', 'red') : low ? chip('کم', 'orange') : ''}`,
         actions: rowActions([
           { icon: icon('invoice'), title: 'فروش سریع', attrs: `data-sell="${p.id}"` },
-          { icon: icon('edit'), title: 'ویرایش', attrs: `data-edit="${p.id}"` },
-          { icon: icon('trash'), title: 'حذف', attrs: `data-del="${p.id}"`, danger: true },
+          { icon: icon('history'), title: 'کاردکس و گردش کالا', attrs: `data-kardex="${p.id}"` },
+          ...(canStock ? [
+            { icon: icon('edit'), title: 'ویرایش', attrs: `data-edit="${p.id}"` },
+            { icon: icon('trash'), title: 'حذف', attrs: `data-del="${p.id}"`, danger: true },
+          ] : []),
         ]),
       };
     });
 
     const outList = state.products.filter(isOut);
+    const cols = [
+      { key: 'name', label: 'کالا' },
+      { key: 'sell', label: 'فروش (تک / عمده)', num: true },
+      ...(seeCost ? [{ key: 'buy', label: 'خرید', num: true }] : []),
+      { key: 'stock', label: 'موجودی', num: true },
+      { key: 'actions', label: '' },
+    ];
+
     return `
-      <div class="grid cols-4" style="margin-bottom:var(--sp-4)">
+      <div class="grid ${seeCost ? 'cols-4' : 'cols-3'}" style="margin-bottom:var(--sp-4)">
         ${stat({ label: 'تعداد کالا', value: faNum(state.products.length) })}
-        ${stat({ label: 'ارزش انبار (قیمت خرید)', value: moneyShort(stockValue(state)), unit: 'تومان', tone: 'blue' })}
+        ${seeCost ? stat({ label: 'ارزش انبار (قیمت خرید)', value: moneyShort(stockValue(state)), unit: 'تومان', tone: 'blue' }) : ''}
         ${stat({ label: 'رو به اتمام', value: faNum(lowStock(state).length), tone: lowStock(state).length ? 'orange' : '' })}
         ${stat({ label: 'تمام شده', value: faNum(outList.length), tone: outList.length ? 'red' : '' })}
       </div>
@@ -1072,13 +1671,7 @@ export const products = {
       <div style="height:var(--sp-3)"></div>
       ${card({
         tight: true,
-        body: table([
-          { key: 'name', label: 'کالا' },
-          { key: 'sell', label: 'فروش', num: true },
-          { key: 'buy', label: 'خرید', num: true },
-          { key: 'stock', label: 'موجودی', num: true },
-          { key: 'actions', label: '' },
-        ], rows, { emptyState: empty('کالایی ثبت نشده', 'می‌توانید تکی یا گروهی (اکسل) کالا وارد کنید.', icon('box', 28), '<button class="btn btn-primary btn-sm" data-new>کالای جدید</button> <button class="btn btn-sm" data-go="bulk">ورود گروهی</button>') }),
+        body: table(cols, rows, { emptyState: empty('کالایی ثبت نشده', 'می‌توانید تکی یا گروهی (اکسل) کالا وارد کنید.', icon('box', 28), '<button class="btn btn-primary btn-sm" data-new>کالای جدید</button> <button class="btn btn-sm" data-go="bulk">ورود گروهی</button>') }),
       })}`;
   },
 
@@ -1087,10 +1680,27 @@ export const products = {
       if (e.target.closest('[data-new]')) return productForm(ctx);
       if (e.target.closest('[data-bump]')) return priceBumpForm(ctx);
       if (e.target.closest('[data-quick]')) return quickSaleForm(ctx);
+      if (e.target.closest('[data-stocktake]')) return stocktakeDrawer(ctx);
+      if (e.target.closest('[data-scan-prod]')) {
+        openBarcodeScanner({
+          title: 'جست‌وجو یا ثبت کالا با بارکد',
+          onScan: (code) => {
+            const hit = findProductByCode(ctx.state.products, code);
+            if (hit) productKardexDrawer(ctx, hit);
+            else {
+              toast(`کالایی با بارکد «${code}» نبود؛ فرم ثبت کالای جدید باز شد.`, 'blue');
+              productForm(ctx, { name: '', sku: '', barcode: code, unit: UNITS[0], loc: '', buy: '', sell: '', stock: 0, min: 1 });
+            }
+          },
+        });
+        return undefined;
+      }
       const tab = e.target.closest('[data-f]');
       if (tab) return ctx.setParams({ f: tab.dataset.f });
       const sell = e.target.closest('[data-sell]');
       if (sell) return quickSaleForm(ctx, ctx.state.products.find((p) => p.id === sell.dataset.sell));
+      const kardex = e.target.closest('[data-kardex]');
+      if (kardex) return productKardexDrawer(ctx, ctx.state.products.find((p) => p.id === kardex.dataset.kardex));
       const edit = e.target.closest('[data-edit]');
       if (edit) return productForm(ctx, ctx.state.products.find((p) => p.id === edit.dataset.edit));
       const del = e.target.closest('[data-del]');
@@ -1110,9 +1720,12 @@ products.quickSale = quickSaleForm;
 export const BULK_FIELDS = [
   { key: 'name', label: 'نام کالا', required: true, numeric: false, placeholder: 'مثلاً دریل چکشی' },
   { key: 'sell', label: 'قیمت فروش', required: false, numeric: true, placeholder: 'تومان' },
+  { key: 'sellWholesale', label: 'قیمت عمده', required: false, numeric: true, placeholder: 'اختیاری' },
+  { key: 'sellPartner', label: 'قیمت همکار', required: false, numeric: true, placeholder: 'اختیاری' },
   { key: 'buy', label: 'قیمت خرید', required: false, numeric: true, placeholder: 'خالی = خودکار' },
   { key: 'stock', label: 'موجودی', required: false, numeric: true, placeholder: '۰' },
   { key: 'min', label: 'حداقل موجودی', required: false, numeric: true, placeholder: '۱' },
+  { key: 'barcode', label: 'بارکد', required: false, numeric: false, placeholder: 'اختیاری' },
   { key: 'unit', label: 'واحد', required: false, numeric: false, isUnit: true, placeholder: 'عدد' },
   { key: 'loc', label: 'محل نگهداری', required: false, numeric: false, placeholder: 'قفسه / انبار' },
 ];
